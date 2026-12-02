@@ -82,7 +82,8 @@ pip install -e ".[dev]"                 # add [app] for real hardware, [viz] for
 conda env create -f environment.yml     # installs -e .[dev,viz]; creates `erp` (machine B uses `EKF`)
 
 # The checks CI runs, in the order ci.yml runs them.
-# Re-run 2026-11-15 on machine A (`erp`), clean tree at a4cd8cb (feat/ekf-fsr):
+# Re-run 2026-11-30 on machine A (`erp`), clean tree at f29962c (main); every
+# figure below still held. The first run was 2026-11-15 at a4cd8cb:
 ruff check software/src software/tests  # 5 ERRORS, all in software/tests/test_EKF.py -- see below
 mypy software/src                       # strict; clean (50 files)
 grep -rEl ...                           # import-direction, the 3rd step -- BEFORE pytest; prints nothing
@@ -941,12 +942,23 @@ one now. `get_project_root` is kept as an alias.
 goes stale on its own. **The ADR-0002 work is now committed.**
 
 **On 2026-11-17 `main` was fast-forwarded to `feat/ekf-fsr`**, after the
-FSR-measurement-row work was committed on top of `a4cd8cb`. Nothing was
-pushed. `docs/cambios-fsr-2026-11.md` (**Spanish**) records that work:
+FSR-measurement-row work was committed on top of `a4cd8cb`. It was then
+merged with `origin/main` (`2478c52`, picking up PR #7's merge commit
+`0ec8ca8`) and pushed: on 2026-11-30 local `main` and `origin/main` both
+sit at `f29962c`. `docs/cambios-fsr-2026-11.md` (**Spanish**) records that work:
 - the FSR as a `Measurement` row;
 - the contact window in the teleop demo;
 - the half-built `scripts/ajustar_cupula.py`;
 - the bench-test findings.
+
+**`f29962c` (2026-11-18, `Flexing Geometry`) committed only four media
+files under a new top-level `outputs/`**: `probe_flex_{default,hard}.mp4`
+and `sheet_{default,hard}.png`, about 190 KB in all. They are **not** in
+Git LFS, and **no script in the tree writes them**. Nothing under
+`scripts/`, `software/` or `notebooks/` mentions `probe_flex`, `sheet_` or
+`outputs/` (grepped 2026-11-30). The script that made them was never
+committed. Ask before you regenerate, delete or cite them. If more
+renders land there, decide on LFS first.
 
 These commits landed after `07f7ce8`:
 
