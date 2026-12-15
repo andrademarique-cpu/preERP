@@ -170,6 +170,19 @@ cosas es una re-derivacion, no un cambio de unidades.
 
 ### 5.1 Quien es dueno del lazo principal
 
+> **Desde 2026-12-09 no hay visor pasivo.** Las dos demos (`demo_teleop.py` y
+> `demo_teleop_real.py`) abren UNA ventana de Qt (`scripts/ventana_teleop.py`):
+> la escena al centro, dibujada fuera de pantalla con `mujoco.Renderer` y
+> pintada como imagen, y los graficos de `LivePlots` (`show=False`) y el panel
+> en paneles acoplables. Antes eran cinco ventanas. El fantasma entra igual,
+> con `draw_ghost(..., append=True)` sobre la escena del renderer despues de
+> `update_scene`. Medido en la maquina A: 1.36 ms por cuadro a 1280x720 con el
+> fantasma (headless), 1.5 ms de mediana y 62 Hz de tick en la ventana real,
+> 0 descartadas. Lo que sigue sobre `launch_passive`, `viewer.sync()` y
+> `_restore_view_options` es **historico**: sigue valiendo para quien vuelva al
+> visor, y el resto de la seccion (Qt dueno del lazo, los numeros de la tabla)
+> no cambio.
+
 `mujoco.viewer.launch_passive` **no bloquea**: devuelve un handle y uno llama
 `.sync()` cuando quiere. Eso es lo que permite que el `QTimer` de Qt maneje todo
 y no haya dos event loops peleando por el hilo principal.
@@ -211,6 +224,11 @@ class SimClock:
 ```
 
 ### 5.3 El orden dentro de un tick, que no es negociable
+
+Desde 2026-12-09 el tick es `jog` -> `step` -> textos -> `vista.render(fantasma)`
+-> panel -> graficos; el bloque de abajo es el de la version con visor pasivo.
+El orden que importa (mando, despues fisica + filtro, despues dibujo) es el
+mismo.
 
 ```python
 def tick() -> None:
@@ -558,6 +576,12 @@ intactas. Eso lo cubre `test_viz_live.py` contra `mjv_updateScene`.
                                   ESC   salir
 ```
 
+> **Historico desde 2026-12-09**, junto con el parrafo de teclas trabadas de
+> abajo: sin visor pasivo ninguna letra es un atajo, y Qt avisa la suelta, asi
+> que en TODA la ventana las teclas de junta mueven mientras se mantienen y
+> frenan al soltarlas o al perder el foco la aplicacion
+> (`VentanaTeleop.eventFilter`). El mapa de teclas no cambio.
+
 **Las 26 letras ya estan tomadas** por el visor (`mjVISSTRING` y `mjRNDSTRING`).
 No existe un juego de teclas que ignore; lo que se elige es *cual* colision:
 
@@ -748,8 +772,10 @@ se regenera la fixture para que pase.**
 
 ## 14b. La variante sobre el brazo REAL: `scripts/demo_teleop_real.py`
 
-Agregada 2026-09-23. **Todavia no se corrio sobre hardware**: todo lo de abajo
-se verifico sin abrir COM6 ni COM7. La misma estructura que este demo -- sesion,
+Agregada 2026-09-23. ~~**Todavia no se corrio sobre hardware**~~: **ya corrio
+sobre el brazo** -- `data/sessions/20261209-*` y `20261210-*` usan
+`MyPalletizerArm` (corregido 2026-12-14, ver 14c). Lo de abajo se verifico sin
+abrir COM6 ni COM7. La misma estructura que este demo -- sesion,
 tick de Qt, visor con fantasma, `LivePlots`, panel -- y otras fuentes:
 
 | Vista | Aca (sim) | En `demo_teleop_real.py` |
@@ -857,6 +883,256 @@ Verificado sin hardware (reloj virtual, `--arm dry`, CSV del 2026-10-21):
 sesgo valido, `descartadas` 0, NIS finita); despues `--arm real --imu real`,
 una junta, finura 5 en pasos, con la mano en el interruptor. Cada sesion se
 guarda en `data/sessions/<fecha>/` (en `.gitignore`), con el CSV **crudo**.
+
+**El FSR** (agregado 2026-12-09): `--prop fsr | fsr_escaleras`, `--sin-fsr` y
+`--fsr-umbral-mv`. Es lo mismo que en el demo simulado: `EKFFSR` sobre el brazo
+con adaptador, el XML del prop como mapa y la fila `fsr_force` (la 15) en la
+misma `Measurement` que las IMUs. Se reusan `_texto_contacto` y
+`_pintar_cupula` de `demo_teleop.py`. La caja y la escalera inventada no se
+aceptan: con el brazo real son solidos que no existen. Lo que cambia con la
+fuente:
+- `--imu sim`: la fila es el `<touch>` de la planta, en N, umbral 1 N.
+- `--imu real`: la fila es `FSR.v_mv`, de la misma linea serie del firmware
+  ErisMPUFSR, en **mV**. El decodificador es el del config con esa clave
+  agregada al final (`decoder_con_fsr`). En el brazo no hay calibracion de
+  fuerza, asi que el umbral esta en mV **sobre el nivel de reposo**: 50 por
+  defecto, no medido en el brazo. El nivel se mide en la misma ventana que el
+  sesgo de las IMUs y se resta igual. Si alguna muestra del reposo pasa el
+  umbral, aborta. La fuerza de la planta no se grafica (NaN), porque serian N
+  contra mV. La ventana de contacto usa `LivePlots(contact_units="mV")`.
+
+Verificado sin hardware (2026-12-09, maquina A, reloj virtual, `--arm dry`):
+- **Ensayo, `--prop fsr`.** La consigna `[0, 62, 36]` grados esta adentro de la
+  envolvente, y con ella la planta aprieta la cupula contra el piso a **73 N**.
+  Ida, 8 s, vuelta a reposo: 279 actualizaciones, **0 descartadas**, **126
+  correcciones ON**, 0 OFF, NIS mediana 4.99. Con `--sin-fsr`: 0 correcciones,
+  NIS 5.58. En este recorrido el estimado no se queda pegado al levantar con
+  ninguno de los dos (minimo -1.52 contra -1.77 mm, y 166-169 mm despues). Esta
+  corrida no muestra el sintoma que el FSR corrige; `medir_penetracion.py` si.
+- **IMU real con un puerto falso** que manda lineas kv con `FSR.v_mv`:
+  - reposo de 3 mV, medido y restado;
+  - una presion de 400 mV con el brazo en el aire dio 17 correcciones ON;
+  - el CSV crudo guarda `FSR.v_mv` sin restar nada.
+
+  Esa presion en el aire **tiro al fantasma de 186 a 90 mm** del piso. Un ON
+  falso (un dedo, un tiron del cable) hace eso en el brazo real.
+- **Un firmware sin `FSR.v_mv`** hace que se rechacen todas las lineas. La
+  espera de la IMU aborta y dice cuantas lineas rechazo y como pedir el FSR
+  (`S_F IMU_0 IMU_1 FSR`).
+- **Ni `ctrlrange` ni la envolvente saben del piso.** Con el adaptador, el
+  brazo real puede empujar la mesa. La lista de chequeo de `--arm real` lo dice
+  cuando hay un prop con FSR.
+
+## 14c. El registro y el banco del FSR (2026-12-14)
+
+**Por que.** Las sesiones del brazo real con FSR dieron NIS horribles
+(`20261210-010429`: 212 correcciones ON, NIS mediana **5392**; `011819`:
+mediana 77, media **9724**), y lo que se guardaba -- el CSV crudo, las
+consignas y un resumen, al salir -- no alcanzaba para saber por que. En hardware
+no hay verdad: la "planta" es un modelo de la consigna.
+
+**La referencia es el brazo mismo.** `registro_teleop_real.LectorBrazo` pide
+`get_angles` en un hilo (12.5 Hz por defecto, `--lectura-hz`, `--sin-lectura`),
+a mitad de camino entre dos envios. Con el mapa de MuJoCo esa pose LEIDA da la
+distancia con signo cupula-solido (`d_ref`) y el efector. No es verdad --
+potenciometros de los servos, latencia de lectura desconocida -- y el analisis
+lo dice: informa el error tambien al mejor desfase.
+
+**Lo que se supo leyendo pymycobot 4.0.7**, que es por que la lectura va en un
+hilo:
+- cada mensaje toma `self.lock`, asi que un `send` y un `get_angles` de hilos
+  distintos se serializan solos (igual se usa un candado propio,
+  `TeleopReal.arm_lock`, porque `DryRunArm.read` muta estado);
+- `common.read` espera hasta **0.15 s en Windows** y lee UN cuadro; una
+  respuesta vieja en el buffer hace que `get_angles` devuelva `-1`. Por eso las
+  fallas se cuentan y cada consigna guarda `send_ms` (lo que espero el
+  candado);
+- `MyPalletizer260.send_angles` y `send_radians` mandan los dos **sin**
+  `has_reply` (el docstring de `MyPalletizerArm` decia lo contrario de
+  `send_angles`);
+- heredados: `is_moving`, `get_error_information` (1-6 limite, 16-19 choque),
+  `get_encoders`, `get_servo_data`. **No** hay `get_servo_currents` ni
+  `get_servo_speeds` para el 260. ~~Los dos primeros se leen cada 1 s.~~
+
+**Leer el brazo trababa el lazo, dos veces, y las dos se midieron en el brazo
+(2026-12-14, firmware 1.3).** El sintoma: la demo "anda a los saltos", en la
+ventana y en el brazo, que se queda sin consignas ~0.2-0.4 s.
+- `20261214-144513`: `get_error_information` no contesta NUNCA en el 260 (28
+  de 28, ~203 ms cada una con el candado tomado). Los 48 ticks de mas de 50 ms
+  coinciden con un `send` de 160-200 ms. Ahora los lentos vienen apagados,
+  `get_error_information` no se ofrece e `is_moving` es `--leer-is-moving`.
+- `20261214-145402`: sin lentos, 51 `get_angles` fallaron igual, y los 51 ticks
+  lentos fueron sends detras de ellas. Lo que decide es cuanto despues de un
+  `send` sale el pedido: entre 0 y 3 ms fallaron 45 de 46; entre 3 y 5 ms, 6 de
+  18; de 5 ms en adelante, 0 de 521. Ahora `TeleopReal` anota el fin de cada
+  envio y `LectorBrazo` no pide hasta `GUARDA_ENVIO_S` = 10 ms despues,
+  controlado con el candado tomado. Verificado sin brazo, con hilos reales y un
+  brazo falso: con la guarda, ninguna lectura salio a menos de 10.15 ms de un
+  envio; sin ella, 2 salieron a menos de 5 ms (la mas cercana, 3.08 ms). **Que
+  esto termine las trabas en el brazo esta sin verificar**: la linea `trabas`
+  de `analizar_sesion_real.py` lo dice en la proxima sesion.
+  **Verificado en el brazo** (`20261214-161250`): 0 lecturas fallidas, send
+  p99 7 ms, 0 sends lentos.
+
+**El estimado iba ~300 ms detras del brazo, y casi todo era el firmware**
+(2026-12-14, `20261214-161250`, sin FSR). Por tramo: consigna -> brazo
+(lectura) 172 ms, que es el brazo; brazo -> estimado en su propio instante
+245 ms; y el `buffer_horizon` de 50 ms encima, 300 ms en pantalla. Los gyros
+medidos contra los que predice el modelo desde la pose leida dan correlacion
+0.99, ganancia 1.00 y **235 ms de atraso** en las cuatro filas que se mueven:
+el filtro no es lento, recibe datos viejos. Subir `SIG_ACT_BLIND` o
+`SIG_ALPHA` no lo achica (rehecho: 252-257 ms, mas error).
+- La causa, en `firmware/ErisMPUFSR/lib/eriscommon/src/eris_streaming.h`: en
+  modo ASCII, `StreamSamples` saca del buffer (64 lugares) las 10 muestras mas
+  VIEJAS por tick de 50 ms e imprime la mas nueva de esas 10, mientras entran
+  12.5. El buffer queda lleno y cada linea tiene ~54 muestras (~216 ms). El FSR
+  pasa por el mismo camino, asi que su ON tambien llegaba ~216 ms tarde.
+  Parcheado localmente (vaciar hasta la mas nueva); compila, **sin flashear
+  ni medir en el brazo todavia**.
+- `buffer_horizon` con `--imu real` es ahora UN paso (2 ms): la IMU sella la
+  llegada, nada llega despues de su sello. Rehecho: 300 -> 252.5 ms, 0
+  descartadas, NIS igual. Con `--imu sim` sigue en 50 ms.
+- `analizar_sesion_real.py` reportaba "desfase 0 ms" porque `mejor_desfase`
+  buscaba solo en [0, 0.5] s (la lectura atrasada). Ahora busca en los dos
+  sentidos y da -245 ms; negativo = el estimado va detras.
+- Lo que queda despues del firmware es el brazo (172 ms de consigna a pose,
+  `speed=100`), que el estimado no puede adelantar, y la tasa de la IMU (20 Hz
+  en ASCII; `ERIS_ASCII_PERIOD_MS` la sube).
+- **Verificado en el brazo con el firmware flasheado** (`20261214-163650`): el
+  gyro va **10 ms** detras de la lectura (era 235) y el estimado ~35 ms (era
+  300).
+- **La IMU y el FSR a ~100 Hz** (flasheado 2026-12-14): `-DERIS_ASCII_PERIOD_MS=10`
+  en `platformio.ini`; antes salia una linea cada 50 ms aunque se muestrea a
+  250 Hz. Medido en COM6 con el brazo quieto: 1001 lineas en 10 s, las 1001
+  con los 13 campos, intervalo 9.5-10.5 ms (p1-p99), maximo 11.05 ms. No a
+  4 ms: el hilo duerme el periodo DESPUES de cada linea y saldrian lineas sin
+  muestra nueva. Sin sesion en el brazo todavia: el NIS a 5x updates esta por
+  medir. De paso, ruido en reposo: acc 0.011-0.019 m/s^2 (nominal 0.05), gyro
+  0.0013-0.0023 rad/s (nominal 0.005). No se adopta: es el piso en reposo, no
+  el error de modelo (ver "A rest-window R" en CLAUDE.md).
+- **A 100 Hz la calibracion de reposo fallaba seguido** ("rest window ... is
+  not still ... max gyro norm 0.065"). No era ruido ni sesgo (los sesgos de
+  gyro son ~0.003 rad/s): despues de que `get_angles` da el homing por
+  estable, los servos siguen corrigiendo 2-3 s. En `20261214-171028`, entre
+  -3.0 y -1.0 s antes de t0, cuatro rampas reales de 50-200 ms en el eje z, a
+  0.076, 0.080, 0.25 (solo IMU_1: J3) y 0.084 rad/s (las dos IMUs: J1); el
+  ultimo segundo, 0.0078. A 20 Hz se veia 1 muestra de cada 5 y casi nunca
+  caian adentro. Alargar la ventana empeora (mas tiempo para atrapar una), asi
+  que `prepare` ahora toma ventanas de 1 s seguidas hasta que una este quieta,
+  con tope `REST_TIMEOUT_S` = 10 s, y guarda la nota de cada una en
+  `meta.json` (`calibracion.intentos`). La guarda de 0.05 rad/s no se toco.
+  Verificado sin hardware forzando el rechazo: 2 rechazos -> valida en la 3ra;
+  siempre rechazada -> aborta a las 9 ventanas (10.3 s). Sin sesion en el brazo
+  con el reintento todavia.
+
+**Un pico del gyro perdia el filtro para siempre** (`20261214-163650`, a los
+22.4 s: J3 de 0 a -32 grados con link1 en 20.6). La lectura era la buena: en
+reposo, la gravedad medida por las dos IMU coincide con el modelo en la pose
+LEIDA y no en la estimada. Lo que paso, update por update:
+- durante el movimiento los gyros de IMU_1 FUERA del plano del brazo (`wx`,
+  `wy`) dieron picos de 0.61 y -1.54 rad/s (en el movimiento de J2 no pasan de
+  0.12). Con sigma nominal 0.005 eso son 300 sigmas, y dos updates (22.98 s y
+  23.28 s, NIS 15 385 y 101 020) corrieron link1 +21 y -18 grados;
+- despues no volvio: 9 s con link1 a ~1 grado contra 20.6, residuos de
+  acelerometro de 70-125 sigmas segun R y NIS ~1.5. Con la activacion incierta
+  (sigma ~1.6 grados) el servo del modelo puede explicar decenas de m/s^2, asi
+  que S en los acelerometros es enorme y la gravedad no ancla nada.
+
+Arreglo: `EKF.huber` (opcional, None por defecto, la corrida dorada no se
+mueve), en la demo `HUBER_K = 3`. Un canal a mas de 3 desvios de su PROPIA S
+entra con la R inflada hasta 3. Rehecho de esa sesion (`--variar huber=3`):
+juntas 7.85 -> 2.82 deg, efector 54.6 -> 17.1 mm, NEES mediana 5.72 -> 3.20,
+NIS mediana 17.1 -> 16.8. En `20261214-161250` (sin el pico) no empeora: 1.40
+-> 1.28 deg. Inflar sigma del gyro x4 tambien lo arregla (2.57 deg), pero baja
+el NIS a 4.8: el filtro diria tener mas ruido del que tiene. Un random walk de
+activacion menor (2e-3) lo empeora.
+
+Lo que queda abierto, sin arreglar:
+- ~4 grados de error que quedan despues de 25 s con Huber: con J3 negativo, la
+  gravedad medida por IMU_1 difiere ~4 grados del modelo en la pose leida
+  (9.76/-1.19 contra 9.63/-1.89 m/s^2). Con J3 ~0 coincide. Montaje de la IMU,
+  `JMAP` o el modelo del paralelogramo en ese rango: no se sabe cual;
+- el NIS de ~1000 en cualquier movimiento a velocidad constante: el filtro no ve
+  la consigna, y entre updates el servo del modelo frena el eslabon hacia la
+  activacion vieja. Es la ceguera por diseno; la tasa de la IMU lo achica.
+
+**Que se graba** (`data/sessions/<fecha>/`, creada al arrancar, robusto a una
+caida): `meta.json` (args, constantes, git, versiones, sesgo, reposo del FSR,
+trayectoria, lector), `ticks.csv` (instante, consigna, `x` con `repr`, sigma,
+`d_planta`, `d_est`, contadores), `muestras.csv` (cada medicion tal como entro
+al filtro, con su tick), `actualizaciones.csv`, `contactos.csv` (cada
+`Contacto`, tambien los OFF sin correccion), `consignas.csv` y `brazo.csv`.
+
+**Tres errores arreglados en el camino:**
+- `TeleopReal.step` contaba lo que devuelve `runner.ingest`, que es solo la
+  ULTIMA actualizacion de cada llamada: `aplicadas` y el NIS perdian las demas
+  (8% en el demo simulado). Ahora `envolver_update` envuelve `ekf.update`,
+  como `demo_teleop.py`. **Los NIS de las sesiones anteriores son de una
+  muestra incompleta.**
+- Una excepcion dentro del tick de Qt que no fuera `SensorError` o
+  `RuntimeError` hacia abortar PyQt5 antes del `finally` que guarda: se perdia
+  la sesion entera. Ahora cualquiera corta las consignas, queda en `meta.json`
+  con su traceback y el lazo cierra por el camino normal.
+- El reloj del runner leia la pared DENTRO de cada `ingest`, y esa lectura no
+  se guardaba: la sesion no se podia rehacer. Ahora es el instante del tick,
+  congelado. La diferencia es de microsegundos en la marca de liberacion.
+
+**Trayectorias de banco** (`--trayectoria`, `--repeticiones`): `barrido` (T0,
+`sine_sweep` 30/10/10 grados en 10 s, sin contacto) o un CSV `t,j1..j4` en
+grados API (T1: `plan_escaleras.csv`). Se revisan antes de pedir 'si', se
+reproducen mas lento si hace falta (`RITMO_MARGEN` del tope; `plan_escaleras`
+sale a ritmo 0.573, 32.5 s por pase) y pasan por la misma rampa, envolvente y
+guarda que las teclas; `tray_recortes` y `tray_frenados` cuentan si el plan se
+distorsiono. `analizar_sesion_real.py --exportar-trayectoria` convierte una
+sesion manejada a mano (toques al piso) en un plan.
+
+**El analisis**, `scripts/analizar_sesion_real.py <dir> [--variar ...]`:
+1. Rehace el filtro con `construir_filtro` -- la misma funcion del lazo -- y
+   exige que la configuracion de la sesion reproduzca `x` **bit a bit**; si no,
+   para y dice en que tick se separo.
+2. Rehace con `sin_fsr` (la medicion SIN la fila del FSR: con la fila adentro y
+   `fila_fsr=None`, `EKF.update` tomaria los mV como innovacion) y con las
+   variantes `umbral=`, `pen_on=`, `mapa_mm=` (sube o baja todos los solidos del
+   mapa). Mismos datos, solo cambia el filtro.
+3. Mide contra la lectura: error de juntas y de efector, penetracion del
+   estimado contra la de la pose leida, NIS (cerca y lejos de los contactos),
+   NEES de juntas con el bloque entero de P (`erp.analysis.metricas`), las
+   correcciones; el FSR contra `d_ref` (confusion fuera de una banda de 2 mm,
+   latencia de inicio, `d_ref` en cada inicio -- su mediana estima cuanto esta
+   corrido el mapa) y la salud (ticks, IMU, lecturas, `send_ms`).
+4. Falsificacion en cada corrida: sin ninguna correccion de contacto, con y sin
+   FSR tienen que ser bit a bit iguales.
+
+**Verificado sin hardware** (maquina A, `erp`, 2026-12-14, `--arm dry`):
+- Rehecho **bit a bit** (`max |dx| = 0.0`) en un ensayo sin ventana con reloj
+  virtual y en uno con la ventana abierta: el fantasma escribe en el `MjData`
+  del filtro y no deja rastro.
+- T1 escaleras, `--prop fsr_escaleras`, 36.5 s: 730 actualizaciones, 0
+  descartadas, 48 ON. Penetracion maxima del estimado **0.5 mm con FSR contra
+  1.8 mm sin**. El modelo pone la cupula **4.7 mm adentro** de un peldano en las
+  poses medidas (el adaptador del modelo es ~4 mm mas largo,
+  `planear_escaleras.py`): en el brazo real cada ON pide `d = -0.4 mm` donde el
+  mapa dice -3 a -6. Es la primera sospecha para el NIS de las sesiones viejas,
+  y `d_ref` en los inicios la confirma o la descarta.
+- T0 barrido, `--prop fsr`: 0 correcciones, con y sin FSR **identicos**. La
+  variante rota (la fila del FSR entrando a `EKF.update`) hace fallar la
+  falsificacion -- con NIS mediana 4.75 contra 6.09, una diferencia que el NIS
+  solo apenas mostraria.
+- `--variar umbral=0.5` (2.5 sigma del FSR virtual): ON falsos en el aire tiran
+  el estimado contra la superficie mas cercana -- error de juntas **36 grados**,
+  efector 174 mm, NEES 812 -- con NIS mediana **6.05 contra 5.18**. Por eso el
+  banco mide contra la lectura del brazo: el NIS solo no lo ve.
+- Con la ventana: tick p50 19.5 ms, p99 36 ms, max 278 ms (el arranque); un
+  hueco de la IMU simulada de 248 ms en ese mismo arranque.
+
+**Sobre hardware, en este orden** (la mano en el interruptor):
+1. `--arm real --imu real --trayectoria barrido` sin prop: lectura ~12.5 Hz y
+   sus fallas, `send_ms` p99 y consignas ~25 Hz, `descartadas` 0. Si `send_ms`
+   p99 pasa de ~20 ms, bajar `--lectura-hz`.
+2. Lo mismo con `--prop fsr`: la falsificacion sobre datos reales.
+3. `--prop fsr_escaleras --trayectoria data/processed/plan_escaleras.csv
+   --repeticiones 3`, despues `analizar_sesion_real.py` con
+   `--variar mapa_mm=<-mediana de d_ref en los inicios>`.
 
 ---
 

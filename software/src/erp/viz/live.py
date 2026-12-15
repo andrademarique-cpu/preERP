@@ -118,6 +118,9 @@ class LivePlots:
         push_hz: float = 30.0,
         title: str = "blind EKF vs plant",
         contact: tuple[float, float] | None = None,
+        contact_units: str = "N",
+        contact_range: tuple[float, float] = _FORCE_RANGE,
+        show: bool = True,
     ) -> None:
         """
         Parameters
@@ -152,7 +155,23 @@ class LivePlots:
             correction puts the estimate. Both are drawn as reference lines,
             because a strip of force or distance without them cannot be read.
             Fed through :attr:`contact` (a :class:`ContactTrace`).
+        contact_units, contact_range:
+            Units of the FSR reading and the threshold, and the fixed y limits
+            of its strip. ``"N"`` and -2..40 N by default: the simulated FSR
+            is the plant's ``<touch>``. The real FSR arrives as the divider
+            voltage, mV, which has no force calibration on the arm, so
+            ``scripts/demo_teleop_real.py`` passes ``"mV"``. The threshold
+            line is labelled in these units; the plant's force (pushed as NaN
+            on hardware) is drawn on the same axis.
+        show:
+            ``True`` (default) opens each strip as its own top-level window,
+            tiled. ``False`` builds the same widgets hidden and unplaced, for a
+            caller that puts them into a window of its own --
+            ``scripts/ventana_teleop.py`` docks them beside the 3D scene. Each
+            widget's ``windowTitle`` is what that caller reads to name and
+            arrange it, so the titles are part of this contract.
         """
+        self._show = bool(show)
         self.links = list(links)
         self.kinds = [(str(s), str(u), (float(r[0]), float(r[1]))) for s, u, r in kinds]
         self.joint_labels = list(joint_labels)
@@ -183,10 +202,9 @@ class LivePlots:
         kinds_title = " + ".join(s for s, _, _ in self.kinds)
         for k, link in enumerate(self.links):
             win: Any = pg.GraphicsLayoutWidget(
-                show=True, title=f"{link}: {kinds_title} -- {title}"
+                show=self._show, title=f"{link}: {kinds_title} -- {title}"
             )
-            win.resize(720 * len(self.kinds), 640)
-            win.move(40 + 40 * k, 40 + 40 * k)
+            self._place(win, 720 * len(self.kinds), k)
             self.windows.append(win)
             first: Any = None
             for c, (suffix, units, y_range) in enumerate(self.kinds):
@@ -214,9 +232,8 @@ class LivePlots:
                     )
 
         # -- joints, one colour each, over the NIS strip ------------------------
-        win_j: Any = pg.GraphicsLayoutWidget(show=True, title=f"joint angles -- {title}")
-        win_j.resize(720, 640)
-        win_j.move(40 + 40 * len(self.links), 40 + 40 * len(self.links))
+        win_j: Any = pg.GraphicsLayoutWidget(show=self._show, title=f"joint angles -- {title}")
+        self._place(win_j, 720, len(self.links))
         self.windows.append(win_j)
         self._p_joint: Any = win_j.addPlot(
             row=0, col=0, title=f"joint angle: {truth_label} (solid) vs estimate (dashed)"
@@ -243,29 +260,54 @@ class LivePlots:
         self._p_nis.setXLink(self._p_joint)
         self._c_nis = self._p_nis.plot(pen=None, symbol="o", symbolSize=5,
                                        symbolBrush=_MEAS, symbolPen=None)
-        target = pg.InfiniteLine(pos=nis_target, angle=0,
+        # log10, not the value: in log mode an InfiniteLine's `pos` is in VIEW
+        # coordinates, which are decades. `pos=nis_target` drew the target-12
+        # line at 1e12, and the axis stretched to reach it -- the strip
+        # auto-ranged to ~1e12 with the real NIS squashed along the bottom.
+        # Found 2026-12-09; every run before that drew the reference wrong.
+        target = pg.InfiniteLine(pos=float(np.log10(nis_target)), angle=0,
                                  pen=pg.mkPen(_TARGET, style=dash))
         self._p_nis.addItem(target)
         self._p_nis.setLogMode(y=True)   # a degraded run reaches 1e4; linear hides the good one
+        # pyqtgraph's SI-prefix scaling misreads a log axis: it labelled this
+        # one "NIS (x1e+12)" with ticks at 1e-12..1e-11, so a NIS of ~10 read
+        # as 1e-11 (seen 2026-12-09 in the unified teleop window). NIS is
+        # dimensionless; plain decades are the honest labels.
+        self._p_nis.getAxis("left").enableAutoSIPrefix(False)
 
         self.contact: ContactTrace | None = None
         if contact is not None:
             self.contact = ContactTrace(cap)
-            self._build_contact_window(contact, truth_label, title, dash)
+            self._build_contact_window(contact, truth_label, title, dash,
+                                       str(contact_units),
+                                       (float(contact_range[0]), float(contact_range[1])))
+
+    def _place(self, win: Any, width: int, k: int) -> None:
+        """Size and cascade a top-level strip window; nothing when embedded.
+
+        An embedded widget is sized by the layout it goes into, so a ``resize``
+        here would only fight it, and a ``move`` would be relative to a parent
+        it does not have yet.
+        """
+        if self._show:
+            win.resize(width, 640)
+            win.move(40 + 40 * k, 40 + 40 * k)
 
     def _build_contact_window(self, contact: tuple[float, float], truth_label: str,
-                              title: str, dash: Any) -> None:
-        """Force over signed distance, t linked to the joint strip."""
-        threshold_n, pen_on_m = contact
-        win: Any = pg.GraphicsLayoutWidget(show=True, title=f"FSR / contact -- {title}")
-        win.resize(720, 640)
-        k = len(self.windows)
-        win.move(40 + 40 * k, 40 + 40 * k)
+                              title: str, dash: Any, units: str,
+                              force_range: tuple[float, float]) -> None:
+        """FSR reading over signed distance, t linked to the joint strip."""
+        threshold, pen_on_m = contact
+        win: Any = pg.GraphicsLayoutWidget(show=self._show, title=f"FSR / contact -- {title}")
+        self._place(win, 720, len(self.windows))
         self.windows.append(win)
         ref = pg.mkPen(_TARGET, style=dash)
 
-        self._p_force: Any = win.addPlot(row=0, col=0, title="fingertip force (FSR)")
-        self._setup(self._p_force, "N", _FORCE_RANGE, last=False)
+        self._p_force: Any = win.addPlot(
+            row=0, col=0,
+            title="fingertip force (FSR)" if units == "N" else f"fingertip FSR reading ({units})",
+        )
+        self._setup(self._p_force, units, force_range, last=False)
         self._p_force.addLegend(offset=(-10, 10))
         self._p_force.setXLink(self._p_joint)
         # connect="finite": on hardware the plant force is NaN, and a gap is
@@ -275,8 +317,8 @@ class LivePlots:
         self._c_force_meas = self._p_force.plot(pen=None, symbol="o", symbolSize=5,
                                                 symbolBrush=_MEAS, symbolPen=None,
                                                 name="measured")
-        self._p_force.addItem(pg.InfiniteLine(pos=threshold_n, angle=0, pen=ref,
-                                              label=f"ON above {threshold_n:g} N",
+        self._p_force.addItem(pg.InfiniteLine(pos=threshold, angle=0, pen=ref,
+                                              label=f"ON above {threshold:g} {units}",
                                               labelOpts={"position": 0.9, "color": _TARGET}))
 
         self._p_dist: Any = win.addPlot(

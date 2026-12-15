@@ -3,12 +3,26 @@
     python scripts/demo_teleop.py
     python scripts/demo_teleop.py --degrade swap          # el fantasma se despega
     python scripts/demo_teleop.py --degrade overconfident
-    python scripts/demo_teleop.py --no-plots --no-panel   # solo el visor
+    python scripts/demo_teleop.py --no-plots --no-panel   # solo la escena 3D
     python scripts/demo_teleop.py --prop box              # una caja que golpear
     python scripts/demo_teleop.py --prop stair            # una escalera de 3 peldanos
     python scripts/demo_teleop.py --prop fsr              # la punta del FSR + ventana de contacto
     python scripts/demo_teleop.py --prop fsr_escaleras    # lo mismo, con las escaleras reales
     python scripts/demo_teleop.py --prop fsr --sin-fsr    # falsificacion: mapa sin FSR
+
+    python scripts/demo_teleop.py --no-guardar            # sin grabar la sesion
+    python scripts/demo_teleop.py --reproducir data/sessions/teleop-sim/<fecha>
+    python scripts/demo_teleop.py --reproducir <dir> --sin-ventana   # compara bit a bit
+
+CADA SESION SE GRABA (2026-12-14) en `data/sessions/teleop-sim/<fecha>/`, para
+reproducir un bug a mano: `meta.json` (banderas, constantes, git, versiones,
+errores del tick), `ticks.csv` (consigna exacta, teclas, verdad, estimado, sigma
+de P y contadores, por tick) y `actualizaciones.csv` (z, innovacion y NIS de cada
+una). La demo es determinista, asi que la consigna grabada alcanza para rehacer
+la sesion entera: `--reproducir` la vuelve a correr con ventana, y con
+`--sin-ventana` compara el estimado tick a tick y dice el primero que difiere.
+Medido: una sesion de 241 ticks se reproduce EXACTA; con `SIG_ACT_BLIND`
+cambiado diverge en el tick 0. Ver `registro_teleop.py`.
 
 EL FSR (`--prop fsr`, `fsr_escaleras`). La fila `fsr_force` (el `<touch>` de
 la cupula, N) viaja en la MISMA muestra que las IMUs, por `LiveSimSensor` y
@@ -21,13 +35,18 @@ estado en la esquina del visor. Hasta 2026-11-15 `--prop fsr` cargaba la punta
 en la planta y nada mas: el filtro era un `EKF` comun y el FSR no llegaba a
 ningun lado.
 
+UNA SOLA VENTANA (`ventana_teleop.py`, 2026-12-09): la escena 3D, los graficos
+y el panel, en vez de cinco ventanas sueltas. La escena se dibuja fuera de
+pantalla con `mujoco.Renderer`; ya no es el visor pasivo de MuJoCo.
+
 MANDO FINO. Tres piezas, cada una util sola:
-  - teclas 1..5 en el visor: cinco finuras, de 0.6 rad/s (la de siempre) a
-    0.01 rad/s, y M para modo paso a paso (un paso fijo por tecla, 5 a 0.1
-    grados segun la finura);
-  - el panel de control (`build_panel`), donde la junta se mueve MIENTRAS se
-    mantiene la tecla -- el visor no avisa la suelta y Qt si -- y donde se
-    escribe un angulo exacto, en grados con 0.1 de resolucion;
+  - teclas 1..5: cinco finuras, de 0.6 rad/s (la de siempre) a 0.01 rad/s, y
+    M para modo paso a paso (un paso fijo por tecla, 5 a 0.1 grados segun la
+    finura);
+  - las teclas de junta mueven MIENTRAS se mantienen, en toda la ventana: Qt
+    avisa la suelta, que el visor pasivo no avisaba. El panel de control
+    (`build_panel`) suma botones -/+ y un angulo exacto, en grados con 0.1 de
+    resolucion;
   - la rampa: teclas y panel mueven un OBJETIVO, y la consigna va hacia el a
     lo sumo SLEW_RAD_S (`erp.trajectory.slew_limit`). Un angulo escrito lejos
     no es un escalon, y `O` (reposo) tampoco lo es mas.
@@ -82,7 +101,7 @@ from erp.analysis import consistency_report
 from erp.estimators import EKF, EKFFSR
 from erp.fusion import FilterRunner
 from erp.io.config import build_decoder, load_config
-from erp.io.paths import resolve_repo_path
+from erp.io.paths import repo_root, resolve_repo_path
 from erp.sensors import LiveSimSensor
 from erp.sensors.mujoco import make_R, rows_of
 from erp.sim.dynamics import MujocoContactGeometry, MujocoDynamics
@@ -150,10 +169,13 @@ DESTELLO_S = 0.3
 # tienen que ser comparables, y tres juegos de constantes serian tres experimentos.
 WARMUP_STEPS = 100
 SIG_ALPHA = 12.0        # rad/s^2 (1 sigma) por paso: DWNA a dt = 2 ms
-SIG_ACT_BLIND = 5e-3    # rad por paso: random walk de la activacion
+SIG_ACT_BLIND = 5e-3/3    # rad por paso: random walk de la activacion
 SIG_CM = 1e-4           # rad por paso a lo largo del modo comun
 IMU_RATE_HZ = 20.0
 IMU_LATENCY_S = 0.005
+# Topes de junta en el modelo del FILTRO. No, desde 2026-12-14: ver `_construir`.
+# Va al `meta.json` de cada sesion, asi que reproducir una sesion vieja avisa.
+LIMITES_FILTRO = False
 
 RENDER_HZ = 60.0        # el tick de Qt; ~8 pasos de fisica por tick a dt = 2 ms
 PLOT_HZ = 30.0          # redibujar la mitad de los ticks: el resto es presupuesto
@@ -176,9 +198,13 @@ NIVELES = (
 # la consigna sigue al objetivo sin atraso.
 SLEW_RAD_S = 1.0
 
-# Teclas -> (indice de actuador, signo). `key_callback` recibe un codigo GLFW,
-# que para letras es ord(MAYUSCULA). Las teclas solo llegan a la ventana que
-# tiene el foco, o sea la del visor de MuJoCo, no la de los graficos.
+# Teclas -> (indice de actuador, signo), como ord(MAYUSCULA): el codigo de GLFW
+# y el de `Qt.Key_*` para letras y digitos.
+#
+# HISTORICO desde 2026-12-09: la escena ya no es el visor pasivo sino un render
+# fuera de pantalla dentro de una ventana de Qt (`ventana_teleop.py`), asi que
+# ningun atajo del visor se come una tecla. Lo de abajo explica por que el mapa
+# es este y se deja tal cual: es lo que hay que saber si se vuelve al visor.
 #
 # LAS 26 LETRAS YA ESTAN TOMADAS por el visor. `mjVISSTRING` y `mjRNDSTRING`
 # le asignan un atajo a cada bandera de visualizacion y no queda ni una libre,
@@ -220,17 +246,19 @@ AYUDA = """
   E / D   link1_servo  +/-        O     volver al reposo
   U / J   link2_servo  +/-        X     frenar el movimiento
   1 .. 5  finura (1 rapido, 5 fino)   M   modo paso a paso on/off
-                                  ESC   salir  (o cerra el visor)
+                                  ESC   salir  (o cerra la ventana)
 
-  EN EL VISOR las teclas QUEDAN TRABADAS: una vez que apretas, la junta sigue
-  hasta el limite de su rango. `key_callback` avisa cuando se APRIETA una
-  tecla y nunca cuando se suelta -- por eso hace falta la X. La tecla opuesta
-  tambien invierte. En modo paso a paso (M) cada tecla mueve un paso fijo.
+  UNA SOLA VENTANA: escena 3D al centro, graficos a la derecha y panel abajo.
+  Los graficos y el panel se pueden mover, apilar o sacar aparte; el menu
+  "Ver" los vuelve a mostrar. En TODA la ventana las teclas de junta mueven
+  MIENTRAS se mantienen y frenan al soltarlas o al pasar a otra ventana. En
+  modo paso a paso (M) cada tecla mueve un paso fijo. Los botones -/+ del
+  panel hacen lo mismo, y el slider o la caja numerica fijan un angulo exacto
+  (grados, 0.1 de resolucion); la consigna va hacia el en rampa, a lo sumo
+  1 rad/s.
 
-  EN EL PANEL DE CONTROL no: ahi Qt si avisa la suelta, asi que la junta se
-  mueve MIENTRAS mantenes la tecla o el boton -/+. El panel tambien acepta un
-  angulo exacto (grados, 0.1 de resolucion) con el slider o la caja numerica;
-  la consigna va hacia el en rampa, a lo sumo 1 rad/s.
+  CAMARA: boton izquierdo gira, derecho traslada, rueda acerca; Shift cambia
+  el eje. Doble clic vuelve a la camara inicial.
 
   La 4a junta (`act`) esta acoplada por tendon, rango [0, 0]: sigue, no se
   comanda.
@@ -271,11 +299,18 @@ class Teleop:
         self, xml_path: Path, degrade: str, blind_xml: Path | None = None,
         floor_collides: bool = False, geometria_xml: Path | None = None,
         pen_on: float = 0.0, fsr: bool = False, umbral_n: float = FSR_UMBRAL_N,
+        limites_filtro: bool = True,
     ) -> None:
         """`fsr`: la fila `fsr_force` entra al sensor y de ahi a `EKFFSR.update`.
         Necesita `geometria_xml` y un modelo ciego que tenga esa fila (el brazo
         con adaptador). Con `geometria_xml` y `fsr=False` el filtro tiene mapa
-        pero nadie le da el FSR: es la falsificacion de `--sin-fsr`."""
+        pero nadie le da el FSR: es la falsificacion de `--sin-fsr`.
+
+        `limites_filtro`: si el modelo del FILTRO tiene topes de junta (ver
+        `blind_variant(joint_limits=)`). La demo pasa `False` (`_construir`);
+        el defecto `True` es el comportamiento de antes, para que
+        `medir_penetracion.py`, que tambien arma un `Teleop`, siga midiendo lo
+        mismo que midio."""
         self.degrade = degrade
         self.pen_on = float(pen_on)
         if fsr and geometria_xml is None:
@@ -296,7 +331,8 @@ class Teleop:
         # `blind_variant`): tocar el piso es dinamica no modelada, como un prop.
         # `scripts/medir_penetracion.py` lo prende para la comparacion A/B.
         self.model_b, self.data_b = blind_variant(
-            blind_xml or xml_path, floor_collides=floor_collides
+            blind_xml or xml_path, floor_collides=floor_collides,
+            joint_limits=limites_filtro,
         )
         self.nx = state_dim(self.model_b)
 
@@ -411,6 +447,25 @@ class Teleop:
             self.ekf, t0=0.0, buffer_horizon=float(horizon),
             clock=SimClock(self), record=False,
         )
+        # CADA actualizacion se toma del EKF mismo, no de `runner.ingest`.
+        # `ingest` devuelve solo la ULTIMA de las que libera en una llamada, y
+        # con horizonte > 0 una llamada libera a veces dos (la retenida y la
+        # nueva). Medido 2026-12-14, 28.8 s quieto: el filtro aplico 576 y la
+        # demo conto 529 -- el 8% faltaba en la NIS graficada, en el contador
+        # y en el resumen. El envoltorio ve las que el filtro aplica, que es
+        # la definicion. `EKFFSR.update` llama a `super().update`, no a
+        # `self.update`, asi que cada una pasa por aca UNA vez.
+        # (paso del filtro, z[filas], innovacion, NIS), vaciado en `step`.
+        self._aplicadas: list[tuple[int, Any, Any, float]] = []
+        update_original = self.ekf.update
+
+        def update_registrado(z: Any, rows: Any, R: Any = None) -> tuple[Any, float]:
+            y, nis = update_original(z, rows, R)
+            self._aplicadas.append((self.runner.steps, np.asarray(z)[rows].copy(),
+                                    np.asarray(y).copy(), float(nis)))
+            return y, nis
+
+        self.ekf.update = update_registrado  # type: ignore[method-assign]
 
         # OBJETIVO y CONSIGNA son dos cosas. El teclado y el panel mueven
         # `target`; lo que llega a los servos es `ctrl`, que va hacia `target`
@@ -426,6 +481,8 @@ class Teleop:
         # Las actualizaciones aplicadas en el ULTIMO tick: (sello de muestra,
         # z de 12, NIS). Para los graficos; `step` la vacia al empezar.
         self.updates: list[tuple[float, Any, float]] = []
+        # Lo mismo con todo, para `registro_teleop`: (paso, sello, z, y, NIS).
+        self.actualizaciones_tick: list[tuple[int, float, Any, Any, float]] = []
 
         # Contacto, en el ULTIMO tick (solo con mapa). Lo leen los graficos y
         # el visor; `step` lo llena. Distancias en m, negativas adentro.
@@ -442,10 +499,12 @@ class Teleop:
     # -- teclado ------------------------------------------------------------
 
     def on_key(self, code: int) -> None:
-        """`key_callback` del visor pasivo. Recibe un codigo GLFW.
+        """Una tecla que NO es de junta (finura, M, X, P, O), o una de junta
+        que llega sin suelta. Codigos como ord(MAYUSCULA), los de `Qt.Key_*`.
 
-        Las letras y digitos GLFW son su ASCII en mayuscula, igual que los
-        `Qt.Key_*`, asi que el panel reusa estos mismos codigos.
+        Las teclas de junta de la ventana van por `presionar`/`soltar`, con
+        suelta; esta rama de `KEYMAP` -- trabar hasta la X -- era la del visor
+        pasivo, que no avisaba la suelta, y queda para quien llame sin ella.
         """
         if code in KEYMAP:
             idx, sign = KEYMAP[code]
@@ -514,12 +573,10 @@ class Teleop:
         """Un tick de mando: mueve el objetivo con las teclas activas, y la
         consigna hacia el objetivo a lo sumo SLEW_RAD_S.
 
-        `held` NO se limpia aca. Desde el visor la tecla queda trabada y la
-        junta sigue hasta que la frenan -- `key_callback` solo avisa de la tecla
-        APRETADA, nunca de la soltada, asi que no hay release con el cual
-        parar. Lo para KEY_STOP, la tecla opuesta invirtiendo o el tope de
-        `ctrlrange`. Desde el panel, en cambio, Qt si avisa la suelta y el
-        panel saca la junta de `held` el mismo.
+        `held` NO se limpia aca: lo vacian `soltar` (al soltar la tecla o el
+        boton), la ventana al perder el foco, KEY_STOP, o el tope de
+        `ctrlrange`. Con el visor pasivo no habia suelta y la tecla quedaba
+        trabada hasta la X; desde 2026-12-09 la ventana es de Qt y si la hay.
         """
         tick_s = 1.0 / RENDER_HZ
         for idx, sign in self.held.items():
@@ -555,15 +612,23 @@ class Teleop:
             if self.fila_fsr is not None:
                 self.fsr_medido.append((float(m.timestamp), float(m.z[-1])))
                 self.fsr_ultimo = float(m.z[-1])
-            info = self.runner.ingest(m)
-            if info is not None:
-                self.nis.append(float(info.nis))
-                self.applied += 1
-                self.updates.append((float(m.timestamp), m.z, float(info.nis)))
+            # El valor de vuelta NO se usa: ver `update_registrado`.
+            self.runner.ingest(m)
         # `advance_to_safe`, no `advance_to(now)`: el sensor sella el instante
         # de MUESTRA y la entrega despues, asi que un filtro avanzado hasta
         # ahora esta adelante de lo que llega y lo descarta.
         self.runner.advance_to_safe(self.t)
+        # El sello es el del PASO del filtro en que se aplico, que es el de la
+        # muestra: `_apply` avanza hasta `round(sello/dt)` antes de corregir.
+        self.actualizaciones_tick = [
+            (paso, self.runner.t0 + paso * self.dt, z, y, nis)
+            for paso, z, y, nis in self._aplicadas
+        ]
+        self._aplicadas.clear()
+        for _, t_m, z, _, nis in self.actualizaciones_tick:
+            self.nis.append(nis)
+            self.applied += 1
+            self.updates.append((t_m, z, nis))
         if self.geo is not None:
             self._contacto()
 
@@ -619,34 +684,6 @@ class Teleop:
         return self.data_b
 
 
-def _snapshot_view_options(viewer: Any) -> tuple[Any, Any]:
-    """Copia de las banderas de visualizacion, para volver a ponerlas cada tick.
-
-    El visor se queda con las teclas ANTES de pasarlas a `key_callback`, y las
-    26 letras estan tomadas (ver el comentario de `KEYMAP`). Las de `mjvOption`
-    -- las unicas que usa este mapa -- se pueden deshacer porque el handle
-    pasivo expone `viewer.opt`, asi que se guarda el estado de arranque y se
-    reescribe en cada cuadro: el toggle dura menos de 16 ms y no se ve.
-
-    Es cinturon Y tiradores junto con `show_left_ui=False`: esconder los
-    paneles puede que ya corte el despacho de atajos, pero eso NO se verifico,
-    y reescribir las banderas vuelve la pregunta irrelevante.
-    """
-    return (
-        np.asarray(viewer.opt.flags, dtype=np.uint8).copy(),
-        np.asarray(viewer.opt.geomgroup, dtype=np.uint8).copy(),
-    )
-
-
-def _restore_view_options(viewer: Any, snapshot: tuple[Any, Any]) -> None:
-    """Reescribe las banderas guardadas. Bajo `viewer.lock()`: el visor corre
-    en su propio hilo y esta leyendo `opt` para dibujar."""
-    flags, geomgroup = snapshot
-    with viewer.lock():
-        viewer.opt.flags[:] = flags
-        viewer.opt.geomgroup[:] = geomgroup
-
-
 def _check_ghost_starts_on_the_arm(teleop: Teleop, tol: float = 1e-5) -> float:
     """Verifica que planta y fantasma arrancan en la MISMA pose. -> error en m.
 
@@ -700,15 +737,18 @@ def _mode_text(teleop: Teleop) -> str:
             f"paso {step:g} grados  |  modo {modo} (M)")
 
 
-def _texto_contacto(teleop: Teleop) -> str:
-    """El estado del FSR para la esquina del visor. Distancias en mm, < 0 adentro."""
+def _texto_contacto(teleop: Any, umbral: float = FSR_UMBRAL_N, unidad: str = "N") -> str:
+    """El estado del FSR para la esquina de la escena. Distancias en mm, < 0 adentro.
+
+    `umbral` y `unidad` son los de la lectura: N en simulacion (el `<touch>`),
+    mV sobre el reposo con el FSR real (`demo_teleop_real.py`)."""
     if teleop.fila_fsr is None:
         fsr = "FSR   sin lectura (--sin-fsr): nadie corrige"
     elif np.isnan(teleop.fsr_ultimo):
         fsr = "FSR   esperando la primera muestra"
     else:
-        on = "ON " if teleop.fsr_ultimo > FSR_UMBRAL_N else "OFF"
-        fsr = f"FSR   {teleop.fsr_ultimo:5.1f} N  {on}  (umbral {FSR_UMBRAL_N:g} N)"
+        on = "ON " if teleop.fsr_ultimo > umbral else "OFF"
+        fsr = f"FSR   {teleop.fsr_ultimo:5.1f} {unidad}  {on}  (umbral {umbral:g} {unidad})"
     return "\n".join([
         fsr,
         f"d planta    {1e3 * teleop.d_planta:+6.1f} mm",
@@ -717,7 +757,7 @@ def _texto_contacto(teleop: Teleop) -> str:
     ])
 
 
-def _pintar_cupula(scn: Any, teleop: Teleop) -> None:
+def _pintar_cupula(scn: Any, teleop: Any) -> None:
     """Pinta la cupula del FANTASMA segun lo que hizo el FSR. Va despues de `draw_ghost`.
 
     El fantasma ya dibuja la cupula (el modelo ciego es el brazo con
@@ -750,13 +790,65 @@ def _pintar_cupula(scn: Any, teleop: Teleop) -> None:
     scn.ngeom += 1
 
 
+def presionar(teleop: Any, j: int, sign: float) -> None:
+    """Tecla o boton de junta APRETADO: un paso en modo paso a paso, si no la
+    junta queda andando hasta `soltar`. Lo usan la ventana y el panel."""
+    if teleop.step_mode:
+        teleop.nudge(j, sign)
+    else:
+        teleop.held[j] = sign
+
+
+def soltar(teleop: Any, j: int, sign: float) -> None:
+    """Tecla o boton de junta SOLTADO. Frena solo si sigue siendo ESTA
+    direccion: la tecla opuesta pudo haberla pisado mientras tanto, y soltar la
+    vieja no debe frenar la nueva."""
+    if teleop.held.get(j) == sign:
+        del teleop.held[j]
+
+
+def abrir_ventana(teleop: Any, *, titulo: str, plots: Any, panel: Any) -> Any:
+    """La ventana unica (`ventana_teleop.VentanaTeleop`): escena, graficos y panel.
+
+    La comparten las dos demos. `teleop` es un `Teleop` o un `TeleopReal`: de
+    los dos se usan `model`/`data` (la PLANTA, lo que se dibuja solido),
+    `held`, `step_mode`, `nudge` y `on_key`. Las teclas de junta van por
+    `presionar`/`soltar` -- se mueven mientras se mantienen --, y el resto por
+    `teleop.on_key`, con los mismos codigos de siempre: los `Qt.Key_*` de letras
+    y digitos son su ASCII en mayuscula, igual que los de GLFW.
+    """
+    from ventana_teleop import VentanaTeleop, Vista3D
+
+    vista = Vista3D(teleop.model, teleop.data)
+    ventana = VentanaTeleop(
+        vista,
+        titulo=titulo,
+        keymap=KEYMAP,
+        otras=(KEY_STEP_MODE, KEY_STOP, KEY_HOME, KEY_GHOST),
+        digitos=tuple(KEYS_LEVEL),
+        presionar=lambda j, s: presionar(teleop, j, s),
+        soltar=lambda j, s: soltar(teleop, j, s),
+        soltar_todo=teleop.held.clear,
+        on_key=teleop.on_key,
+        graficos=() if plots is None else plots.windows,
+        panel=panel,
+    )
+    ventana.resize(1600, 950)
+    ventana.showMaximized()
+    return ventana
+
+
 def build_panel(teleop: Teleop) -> Any:
     """El panel de control fino: una fila por junta, en GRADOS.
 
-    Existe por lo que el visor no puede dar. `key_callback` solo avisa cuando
-    se aprieta una tecla, asi que en el visor las teclas quedan trabadas. Qt en
-    cambio entrega la suelta: aca la junta se mueve MIENTRAS se mantiene la
-    tecla o el boton -/+, y ninguna tecla choca con un atajo del visor.
+    Nacio por lo que el visor pasivo no podia dar: `key_callback` solo avisaba
+    la tecla apretada, asi que en el visor las teclas quedaban trabadas, y Qt
+    si entrega la suelta. Desde que todo vive en una ventana de Qt
+    (`ventana_teleop.py`) el teclado es de la ventana entera y ya no del
+    panel; el panel queda para los botones -/+ (la junta se mueve MIENTRAS se
+    mantienen) y para escribir un angulo exacto.
+
+    Devuelve el widget SIN mostrar: lo acopla `abrir_ventana`.
 
     Por fila: boton -, slider (0.1 grado de resolucion), caja numerica en
     grados, boton +, y la lectura objetivo / consigna / planta / estimado. El
@@ -779,7 +871,6 @@ def build_panel(teleop: Teleop) -> Any:
         def __init__(self) -> None:
             super().__init__()
             self.setWindowTitle("control fino -- consigna de la planta")
-            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._syncing = False
             lay = QtWidgets.QVBoxLayout(self)
 
@@ -847,24 +938,18 @@ def build_panel(teleop: Teleop) -> Any:
             bottom.addStretch(1)
             lay.addLayout(bottom)
             lay.addWidget(QtWidgets.QLabel(
-                "Con foco en esta ventana: Q/A, E/D, U/J mueven MIENTRAS se mantienen. "
-                "1..5 finura, M paso a paso, X frenar, O reposo, P fantasma."
+                "En toda la ventana: Q/A, E/D, U/J mueven MIENTRAS se mantienen. "
+                "1..5 finura, M paso a paso, X frenar, O reposo, P fantasma, ESC salir."
             ))
             self.refresh()
 
         # -- entrada ------------------------------------------------------
 
         def _press(self, j: int, sign: float) -> None:
-            if teleop.step_mode:
-                teleop.nudge(j, sign)
-            else:
-                teleop.held[j] = sign
+            presionar(teleop, j, sign)
 
         def _release(self, j: int, sign: float) -> None:
-            # Solo si sigue siendo ESTA direccion: la tecla opuesta pudo haberla
-            # pisado mientras tanto, y soltar la vieja no debe frenar la nueva.
-            if teleop.held.get(j) == sign:
-                del teleop.held[j]
+            soltar(teleop, j, sign)
 
         def _set_deg(self, j: int, deg: float) -> None:
             if self._syncing:
@@ -880,31 +965,9 @@ def build_panel(teleop: Teleop) -> Any:
             if not self._syncing and bool(on) != teleop.step_mode:
                 teleop.on_key(KEY_STEP_MODE)
 
-        def keyPressEvent(self, ev: Any) -> None:
-            if ev.isAutoRepeat():
-                return            # mantener la tecla NO son muchas pulsaciones
-            code = int(ev.key())
-            if code in KEYMAP:
-                self._press(*KEYMAP[code])
-            elif code in KEYS_LEVEL or code in (KEY_STEP_MODE, KEY_STOP, KEY_HOME, KEY_GHOST):
-                teleop.on_key(code)
-            else:
-                super().keyPressEvent(ev)
-
-        def keyReleaseEvent(self, ev: Any) -> None:
-            if ev.isAutoRepeat():
-                return
-            code = int(ev.key())
-            if code in KEYMAP and not teleop.step_mode:
-                self._release(*KEYMAP[code])
-            else:
-                super().keyReleaseEvent(ev)
-
-        def focusOutEvent(self, ev: Any) -> None:
-            # Si el foco se va con una tecla apretada, la suelta nunca llega
-            # aca y la junta quedaria andando: se frenan las del panel.
-            teleop.held.clear()
-            super().focusOutEvent(ev)
+        # El teclado NO esta aca: es de la ventana entera
+        # (`VentanaTeleop.eventFilter`), incluida la suelta y el freno al
+        # perder el foco que antes hacian `keyReleaseEvent` y `focusOutEvent`.
 
         # -- salida -------------------------------------------------------
 
@@ -936,20 +999,25 @@ def build_panel(teleop: Teleop) -> Any:
             finally:
                 self._syncing = False
 
-    panel = Panel()
-    panel.resize(900, 220)
-    panel.show()
-    return panel
+    return Panel()
 
 
-def run(teleop: Teleop, with_plots: bool, with_panel: bool = True) -> None:
-    """El lazo. Qt es el dueno del loop principal; el visor se sincroniza a mano.
+def run(teleop: Teleop, with_plots: bool, with_panel: bool = True,
+        registro: Any = None, guion: Any = None) -> None:
+    """El lazo. Qt es el dueno del loop principal, y todo vive en UNA ventana.
 
-    `launch_passive` NO bloquea: devuelve un handle y uno llama `.sync()`. Por
-    eso se puede tener un `QTimer` manejando todo y no dos event loops peleando
-    por el hilo principal.
+    Escena 3D, graficos y panel en `abrir_ventana` (ver `ventana_teleop.py`).
+    La escena se dibuja fuera de pantalla en cada tick, despues de la fisica:
+    ya no hay un visor con su propio hilo que sincronizar.
+
+    `registro`: un `registro_teleop.Registro`, que graba cada tick.
+    `guion`: (ticks, 3) consignas grabadas, en rad. Con guion el teclado NO
+    mueve las juntas -- la consigna de cada tick sale de la sesion grabada -- y
+    la ventana se cierra al terminarlo. Es `--reproducir` con ventana.
     """
-    import mujoco.viewer
+    import time
+    import traceback
+
     from pyqtgraph.Qt import QtCore, QtWidgets
 
     from erp.viz.ghost import draw_ghost
@@ -974,95 +1042,102 @@ def run(teleop: Teleop, with_plots: bool, with_panel: bool = True) -> None:
             nis_target=float(teleop.imu_rows.size),
             title=f"EKF ciego vs planta (degrade = {teleop.degrade})",
             contact=None if teleop.geo is None else (FSR_UMBRAL_N, teleop.pen_on),
+            show=False,
         )
 
     panel = build_panel(teleop) if with_panel else None
 
     n_steps = max(1, round((1.0 / RENDER_HZ) / teleop.dt))
     acc = teleop.acc_cols
-    state: dict[str, Any] = {"frame": 0, "texto": None}
+    state: dict[str, Any] = {"frame": 0}
     err0 = _check_ghost_starts_on_the_arm(teleop)
     print(f"fantasma sobre la planta al arrancar: {err0:.1e} m de separacion")
     print(AYUDA)
 
-    # Sin los paneles: son la UI cuyos atajos se comen las teclas, y la ayuda
-    # de esta demo la imprime `AYUDA`. No alcanza por si solo -- ver
-    # `_snapshot_view_options`.
-    with mujoco.viewer.launch_passive(
-        teleop.model, teleop.data, key_callback=teleop.on_key,
-        show_left_ui=False, show_right_ui=False,
-    ) as viewer:
-        view_opts = _snapshot_view_options(viewer)
+    ventana = abrir_ventana(
+        teleop, titulo=f"teleop -- EKF ciego vs planta (degrade = {teleop.degrade})",
+        plots=plots, panel=panel,
+    )
+    vista = ventana.vista
 
-        def tick() -> None:
-            if not viewer.is_running():
-                app.quit()
-                return
-            _restore_view_options(viewer, view_opts)
+    def fantasma(scn: Any) -> None:
+        # Sobre la escena de la PLANTA, ya armada por `update_scene`: `append`.
+        if teleop.show_ghost:
+            draw_ghost(scn, teleop.model_b, teleop.ghost_data(), append=True)
+            if teleop.geo is not None:
+                _pintar_cupula(scn, teleop)
+
+    def tick() -> None:
+        # Qt NO deja subir una excepcion del tick: la imprime y sigue con el
+        # proximo. Por eso se anota aca, con su traceback, antes de soltarla.
+        t_ini = time.perf_counter()
+        try:
+            _tick()
+        except Exception:
+            if registro is not None:
+                registro.error(traceback.format_exc())
+            raise
+        if registro is not None and not ventana.cerrada:
+            registro.tick(teleop, 1e3 * (time.perf_counter() - t_ini))
+
+    def _tick() -> None:
+        if ventana.cerrada:
+            app.quit()
+            return
+        if guion is None:
             teleop.jog()
-            y_plant, y_est = teleop.step(n_steps)
+        elif state["frame"] < len(guion):
+            # La consigna GRABADA, bit a bit. `target` la acompana solo para
+            # que el panel muestre donde va; no entra en la fisica.
+            teleop.ctrl[:] = guion[state["frame"]]
+            teleop.target[:] = teleop.ctrl
+        else:
+            print(f"fin del guion: {len(guion)} ticks reproducidos")
+            ventana.close()
+            return
+        y_plant, y_est = teleop.step(n_steps)
 
-            if teleop.show_ghost:
-                draw_ghost(viewer.user_scn, teleop.model_b, teleop.ghost_data())
-                if teleop.geo is not None:
-                    _pintar_cupula(viewer.user_scn, teleop)
-            else:
-                viewer.user_scn.ngeom = 0
-            # La finura y el modo, sobre la escena: cambian con teclas del
-            # visor y sin esto no hay forma de saber en cual se esta. Solo al
-            # cambiar -- `set_texts` toma el lock del visor. Con mapa se suma el
-            # texto del contacto, que si cambia cada tick: va con el redibujo
-            # de los graficos, no en cada tick.
-            texto = _mode_text(teleop)
-            if teleop.geo is not None and state["frame"] % max(1, round(RENDER_HZ / PLOT_HZ)) == 0:
-                texto_fsr = _texto_contacto(teleop)
-            else:
-                texto_fsr = state.get("texto_fsr")
-            if texto != state["texto"] or texto_fsr != state.get("texto_fsr"):
-                textos = [(mj.mjtFontScale.mjFONTSCALE_150,
-                           mj.mjtGridPos.mjGRID_BOTTOMLEFT, texto, None)]
-                if texto_fsr is not None:
-                    textos.append((mj.mjtFontScale.mjFONTSCALE_150,
-                                   mj.mjtGridPos.mjGRID_TOPRIGHT, texto_fsr, None))
-                viewer.set_texts(textos)
-                state["texto"] = texto
-                state["texto_fsr"] = texto_fsr
-            viewer.sync()
-            if panel is not None:
-                panel.refresh()
+        # La finura y el modo, sobre la escena: sin esto no hay forma de
+        # saber en cual se esta. Con mapa se suma el texto del contacto,
+        # que cambia cada tick: va con el redibujo de los graficos.
+        vista.textos["abajo_izq"] = _mode_text(teleop)
+        if teleop.geo is not None and state["frame"] % max(1, round(RENDER_HZ / PLOT_HZ)) == 0:
+            vista.textos["arriba_der"] = _texto_contacto(teleop)
+        vista.render(fantasma)
+        if panel is not None:
+            panel.refresh()
 
-            if plots is not None:
-                plots.push_plant(teleop.t, y_plant[acc], teleop.q_true)
-                plots.push_estimate(teleop.t, y_est[acc], teleop.q_est)
-                # Sellada en el instante de MUESTRA, no en el de llegada: el
-                # marcador cae ~5 ms antes del tick que lo aplico, donde
-                # corresponde.
-                for t_m, z, nis in teleop.updates:
-                    plots.push_measurement(t_m, z[acc])
-                    plots.push_nis(t_m, nis)
-                if plots.contact is not None:
-                    plots.contact.push_state(teleop.t, teleop.fuerza_planta,
-                                             teleop.d_planta, teleop.d_est)
-                    for t_m, f in teleop.fsr_medido:
-                        plots.contact.push_measurement(t_m, f)
-                    for t_c, on, d in teleop.correcciones:
-                        plots.contact.push_correction(t_c, on, d)
-            # El contador corre con o sin graficos: tambien marca el ritmo del
-            # texto de contacto en el visor.
-            state["frame"] += 1
-            if plots is not None and state["frame"] % max(1, round(RENDER_HZ / PLOT_HZ)) == 0:
-                plots.redraw()
+        if plots is not None:
+            plots.push_plant(teleop.t, y_plant[acc], teleop.q_true)
+            plots.push_estimate(teleop.t, y_est[acc], teleop.q_est)
+            # Sellada en el instante de MUESTRA, no en el de llegada: el
+            # marcador cae ~5 ms antes del tick que lo aplico, donde
+            # corresponde.
+            for t_m, z, nis in teleop.updates:
+                plots.push_measurement(t_m, z[acc])
+                plots.push_nis(t_m, nis)
+            if plots.contact is not None:
+                plots.contact.push_state(teleop.t, teleop.fuerza_planta,
+                                         teleop.d_planta, teleop.d_est)
+                for t_m, f in teleop.fsr_medido:
+                    plots.contact.push_measurement(t_m, f)
+                for t_c, on, d in teleop.correcciones:
+                    plots.contact.push_correction(t_c, on, d)
+        # El contador corre con o sin graficos: tambien marca el ritmo del
+        # texto de contacto sobre la escena.
+        state["frame"] += 1
+        if plots is not None and state["frame"] % max(1, round(RENDER_HZ / PLOT_HZ)) == 0:
+            plots.redraw()
 
-        timer = QtCore.QTimer()
-        timer.timeout.connect(tick)
-        timer.start(int(1000.0 / RENDER_HZ))
-        app.exec() if hasattr(app, "exec") else app.exec_()
-        timer.stop()
+    timer = QtCore.QTimer()
+    timer.timeout.connect(tick)
+    timer.start(int(1000.0 / RENDER_HZ))
+    app.exec() if hasattr(app, "exec") else app.exec_()
+    timer.stop()
 
-    if plots is not None:
-        plots.close()
-    if panel is not None:
-        panel.close()
+    # Los graficos y el panel estan ADENTRO de la ventana: cerrarla los cierra.
+    if not ventana.cerrada:
+        ventana.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1078,11 +1153,139 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"con --prop {'/'.join(FSR_PROPS)}: el filtro tiene el mapa pero"
                          " NO recibe el FSR. La falsificacion: el estimado entra al"
                          " solido y nadie lo saca")
+    ap.add_argument("--no-guardar", action="store_true",
+                    help="no grabar la sesion (por defecto se graba en"
+                         " data/sessions/teleop-sim/<fecha>/, ver registro_teleop.py)")
+    ap.add_argument("--reproducir", type=Path, default=None, metavar="DIR",
+                    help="rehace una sesion grabada con sus mismas consignas; degrade,"
+                         " prop y FSR salen de su meta.json")
+    ap.add_argument("--sin-ventana", action="store_true",
+                    help="con --reproducir: sin ventana, y compara el estimado tick a"
+                         " tick contra el grabado")
     args = ap.parse_args(argv)
+    if args.sin_ventana and args.reproducir is None:
+        ap.error("--sin-ventana solo tiene sentido con --reproducir")
+
+    guion = None
+    if args.reproducir is not None:
+        from registro_teleop import cargar
+
+        meta, grabado = cargar(args.reproducir)
+        for k in ("degrade", "prop", "sin_fsr"):
+            setattr(args, k, meta["args"][k])
+        _avisar_diferencias(meta)
+        guion = grabado["ctrl"]
+        print(f"reproduciendo {args.reproducir}: {len(guion)} ticks, degrade = {args.degrade},"
+              f" prop = {args.prop}{', sin FSR' if args.sin_fsr else ''}")
+
     con_fsr = args.prop in FSR_PROPS
     if args.sin_fsr and not con_fsr:
         ap.error(f"--sin-fsr solo tiene sentido con --prop {' / '.join(FSR_PROPS)}")
+    teleop = _construir(args.degrade, args.prop, args.sin_fsr)
 
+    if args.reproducir is not None and args.sin_ventana:
+        return _reproducir_sin_ventana(teleop, grabado)
+
+    registro = None
+    if guion is None and not args.no_guardar:
+        from registro_teleop import Registro
+
+        registro = Registro(
+            repo_root(), teleop,
+            args={"degrade": args.degrade, "prop": args.prop, "sin_fsr": args.sin_fsr},
+            constantes=_constantes(teleop),
+            argv=sys.argv if argv is None else ["demo_teleop.py", *argv],
+        )
+        print(f"grabando la sesion en {registro.dir}")
+    motivo = "ventana cerrada"
+    try:
+        run(teleop, with_plots=not args.no_plots, with_panel=not args.no_panel,
+            registro=registro, guion=guion)
+    except BaseException as e:
+        motivo = f"excepcion: {e!r}"
+        raise
+    finally:
+        if registro is not None:
+            print(f"sesion guardada en {registro.cerrar(teleop, motivo)}")
+    _resumen(teleop, args)
+    return 0
+
+
+def _constantes(teleop: Teleop) -> dict[str, Any]:
+    """Todo lo que cambia la corrida y no es una consigna. Va a `meta.json`."""
+    return {
+        "dt": teleop.dt,
+        "pasos_por_tick": max(1, round((1.0 / RENDER_HZ) / teleop.dt)),
+        **_constantes_sin_teleop(),
+        "semilla_sensor": 0,
+    }
+
+
+def _avisar_diferencias(meta: dict[str, Any]) -> None:
+    """Avisa ANTES de reproducir si las constantes o el codigo ya no son los de
+    la sesion. No frena: reproducir con un arreglo puesto es justo lo que se
+    quiere, y entonces el estimado DEBE divergir de lo grabado."""
+    viejas = meta["constantes"]
+    for k, v in _constantes_sin_teleop().items():
+        if k not in viejas:
+            print(f"  OJO: {k} = {v} ahora; la sesion es anterior a esa constante")
+        elif viejas[k] != v:
+            print(f"  OJO: {k} = {v} ahora, {viejas[k]} en la sesion")
+    git = meta.get("git", {})
+    from registro_teleop import _git
+
+    hoy = _git(repo_root())
+    if git.get("commit") != hoy.get("commit") or git.get("diff_sha256") != hoy.get("diff_sha256"):
+        print(f"  OJO: el codigo no es el de la sesion (commit {str(git.get('commit'))[:7]}"
+              f" -> {str(hoy.get('commit'))[:7]}, o el diff sin commitear cambio)."
+              " Una divergencia puede ser eso.")
+
+
+def _constantes_sin_teleop() -> dict[str, Any]:
+    return {
+        "RENDER_HZ": RENDER_HZ, "IMU_RATE_HZ": IMU_RATE_HZ, "IMU_LATENCY_S": IMU_LATENCY_S,
+        "SIG_ALPHA": SIG_ALPHA, "SIG_ACT_BLIND": SIG_ACT_BLIND, "SIG_CM": SIG_CM,
+        "WARMUP_STEPS": WARMUP_STEPS, "SLEW_RAD_S": SLEW_RAD_S, "PEN_ON_M": PEN_ON_M,
+        "FSR_UMBRAL_N": FSR_UMBRAL_N, "SIG_FSR_N": SIG_FSR_N,
+        "LIMITES_FILTRO": LIMITES_FILTRO,
+    }
+
+
+def _reproducir_sin_ventana(teleop: Teleop, grabado: dict[str, Any]) -> int:
+    """Rehace la sesion sin ventana y compara el estimado tick a tick.
+
+    Bit a bit, sin tolerancia: con el mismo codigo la corrida es determinista,
+    asi que CUALQUIER diferencia es un cambio de codigo o de constantes, o un
+    lazo que dejo de ser determinista -- las tres cosas que hay que saber.
+    -> 0 si reprodujo exacto, 1 si no.
+    """
+    n_steps = max(1, round((1.0 / RENDER_HZ) / teleop.dt))
+    ctrl, x_grab, apl_grab = grabado["ctrl"], grabado["x"], grabado["aplicadas"]
+    primera: int | None = None
+    peor = 0.0
+    for k, c in enumerate(ctrl):
+        teleop.ctrl[:] = c
+        teleop.target[:] = c
+        teleop.step(n_steps)
+        dx = float(np.abs(np.asarray(teleop.ekf.x) - x_grab[k]).max())
+        peor = max(peor, dx)
+        if primera is None and (dx > 0.0 or teleop.applied != apl_grab[k]):
+            primera = k
+            print(f"  primera diferencia en el tick {k} (t = {teleop.t:.3f} s):"
+                  f" max |dx| = {dx:.3e}, aplicadas {teleop.applied} vs {apl_grab[k]}")
+    print(f"{len(ctrl)} ticks, {teleop.runner.steps} predicts, {teleop.applied} actualizaciones,"
+          f" {teleop.runner.discarded} descartadas")
+    if primera is None:
+        print("REPRODUCIDA EXACTA: el estimado es bit a bit el grabado en todos los ticks.")
+        return 0
+    print(f"NO reproduce: max |x - x_grabado| = {peor:.3e} en toda la sesion.")
+    return 1
+
+
+def _construir(degrade: str, prop: str, sin_fsr: bool) -> Teleop:
+    """El `Teleop` de una combinacion de banderas. Lo usan la sesion en vivo y
+    `--reproducir`, para que las dos elijan los modelos de la MISMA forma."""
+    con_fsr = prop in FSR_PROPS
     # La PLANTA lleva el prop; el FILTRO corre siempre sin el (piso apagado
     # por `blind_variant`, sin props). Las rutas se eligen aca y no adentro de
     # `Teleop`, para que el unico lugar del script donde se decide que modelo
@@ -1094,19 +1297,26 @@ def main(argv: list[str] | None = None) -> int:
     # MAPA de solidos para el contacto es la planta misma -- es el unico modelo
     # que sabe donde estan el piso y las escaleras -- y entra solo como
     # medicion, nunca en la dinamica.
-    plant_xml = resolve_repo_path(*PROP_MODELS[args.prop].parts)
+    plant_xml = resolve_repo_path(*PROP_MODELS[prop].parts)
     blind_xml = resolve_repo_path(*(PROP_MODELS["fsr"] if con_fsr else XML_RELATIVE).parts)
-    if args.prop != "none":
-        print(f"prop: {args.prop} ({PROP_MODELS[args.prop].name})."
+    if prop != "none":
+        print(f"prop: {prop} ({PROP_MODELS[prop].name})."
               " El filtro NO lo tiene en su dinamica.")
     if con_fsr:
-        print("FSR: " + ("NO se le da al filtro (--sin-fsr)." if args.sin_fsr else
+        print("FSR: " + ("NO se le da al filtro (--sin-fsr)." if sin_fsr else
                          f"entra al EKFFSR como ON/OFF, umbral {FSR_UMBRAL_N:g} N."))
-    teleop = Teleop(plant_xml, args.degrade, blind_xml=blind_xml,
-                    geometria_xml=plant_xml if con_fsr else None,
-                    pen_on=PEN_ON_M, fsr=con_fsr and not args.sin_fsr)
-    run(teleop, with_plots=not args.no_plots, with_panel=not args.no_panel)
+    # SIN topes de junta en el modelo del filtro (2026-12-14): el reposo de
+    # link1 es su tope inferior, y el `F` a traves de ese borde hizo perder al
+    # filtro en la sesion 20261214-133721. Ver `blind_variant(joint_limits=)`.
+    return Teleop(plant_xml, degrade, blind_xml=blind_xml,
+                  geometria_xml=plant_xml if con_fsr else None,
+                  pen_on=PEN_ON_M, fsr=con_fsr and not sin_fsr,
+                  limites_filtro=LIMITES_FILTRO)
 
+
+def _resumen(teleop: Teleop, args: argparse.Namespace) -> None:
+    """Lo que la demo imprime al salir."""
+    con_fsr = args.prop in FSR_PROPS
     print(f"\n=== teleop (degrade = {args.degrade}, prop = {args.prop}"
           f"{', sin FSR' if args.sin_fsr else ''}) ===")
     print(f"{teleop.runner.steps} predicts, {teleop.applied} actualizaciones aplicadas, "
@@ -1134,7 +1344,6 @@ def main(argv: list[str] | None = None) -> int:
             "filtro no tiene con que explicar la fuerza de contacto. Ese salto es\n"
             "DINAMICA NO MODELADA, y es lo unico de esta demo que no es plomeria."
         )
-    return 0
 
 
 if __name__ == "__main__":

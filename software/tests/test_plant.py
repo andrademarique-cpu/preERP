@@ -295,6 +295,57 @@ def _pose(model, data, pose):
     return np.array(data.qpos, dtype=np.float64)
 
 
+def test_joint_limits_false_drops_only_the_filters_stops(xml_path, plant, blind) -> None:
+    """``joint_limits=False`` clears ``limited`` and nothing else.
+
+    The range stays written, the state and sensor sizes are unchanged, and the
+    default build -- which the golden run uses -- still has its stops. The
+    plant always keeps them: only the filter's model loses them.
+    """
+    no_stops, _ = blind_variant(xml_path, joint_limits=False)
+    model_b, _ = blind
+    assert not np.any(no_stops.jnt_limited)
+    assert np.any(model_b.jnt_limited), "the default build must keep the stops"
+    assert np.any(plant[0].jnt_limited)
+    np.testing.assert_array_equal(no_stops.jnt_range, model_b.jnt_range)
+    for attr in ("nq", "nv", "na", "nu", "nsensordata", "ngeom"):
+        assert getattr(no_stops, attr) == getattr(model_b, attr), attr
+
+
+# The filter state just before the predict that lost demo_teleop's session
+# 20261214-133721 (t = 20.004 s), captured from its bit-exact replay. link1
+# (x[1]) sits at -7.3e-7 rad, inside the finite-difference step and right on
+# its lower stop (range 0 .. 1.57; the rest pose is 0), moving down at
+# -1.02 rad/s (x[5]). x = [qpos (4), qvel (4), act (3)].
+X_ON_THE_STOP = np.array([
+    0.003135149100401449, -7.259206070706417e-07, -0.07643451423191244,
+    1.6559778781380687, 0.019502313130715862, -1.020952873092696,
+    1.4944901612979096, 2.7965655142474937, 0.00332072963980652,
+    -0.10917406456310699, -0.053036175018736864,
+])
+
+
+def test_a_joint_stop_breaks_the_linearisation_and_dropping_it_does_not(xml_path) -> None:
+    """The finite-difference ``F`` across a joint stop is not a linearisation.
+
+    With the stops, this one state gives a spectral radius of ~465 (measured
+    464.6 on mujoco 3.11.0), where every other predict of that session gave
+    1.000: link1's sigma went 0.25 -> 590 deg in one step, and the filter was
+    lost 26 s later. Without the stops the same state gives ~1.0005. The
+    thresholds are far from both values on purpose -- the claim is "explodes
+    vs does not", not the digits.
+    """
+    from erp.sim.dynamics import MujocoDynamics
+
+    radius = {}
+    for limits in (True, False):
+        model, data = blind_variant(xml_path, joint_limits=limits)
+        _, F = MujocoDynamics(model, data).step(X_ON_THE_STOP, np.zeros(model.nu))
+        radius[limits] = float(np.abs(np.linalg.eigvals(F)).max())
+    assert radius[True] > 50.0, radius
+    assert radius[False] < 1.01, radius
+
+
 def test_distancias_is_mujocos_own_contact_depth(plant) -> None:
     """Signed tool-floor distance equals the deepest `contact.dist` of mj_collision.
 

@@ -9,28 +9,32 @@ the notebook's negative-check cell.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
 from erp.io.paths import resolve_repo_path
-from erp.robot import ArmInterface, CoupledLimit, DryRunArm, JointMap, MyPalletizerArm
+from erp.robot import (
+    ArmInterface,
+    CoupledLimit,
+    DryRunArm,
+    JointMap,
+    MyPalletizerArm,
+    load_envelope,
+    palletizer_joint_map,
+)
+from erp.robot.palletizer import PALLETIZER_API_LIMITS_DEG
 from erp.trajectory import sine_sweep
 
 # ---------------------------------------------------------------- fixtures
 
 XML = "mechanical/mujoco_assets/MyPalletizer260/MyPalletizer260.xml"
 
-# The fitted palletizer map. Lives here rather than in the package because
-# `erp.io.config` (P7) is what turns config/estimation.yaml into one of these;
-# hardcoding it in `erp.robot` now would just be a third copy to keep in step.
-API_LIMITS_DEG = {
-    1: (-162.0, 162.0),  # rot   / base
-    2: (-2.0, 90.0),  # link1 / shoulder
-    3: (-92.0, 60.0),  # link2 / elbow
-    4: (-180.0, 180.0),  # end effector, not modelled
-}
+# The palletizer's API boxes. Since 2026-12-14 defined once, in
+# `erp.robot.palletizer`; this was one of four hand-kept copies.
+API_LIMITS_DEG = PALLETIZER_API_LIMITS_DEG
 
 
 def make_jmap(signs: tuple[float, ...] = (1.0, 1.0, 1.0), **kw: Any) -> JointMap:
@@ -518,12 +522,64 @@ def test_every_arm_refuses_a_setpoint_over_the_stop(kind: str, jmap_env: JointMa
     assert _sent(arm) == [], "a rejected setpoint still reached the transport"
 
 
-@pytest.mark.parametrize("kind", sorted(ARMS))
-def test_without_the_envelope_the_same_setpoint_is_sent(kind: str, jmap: JointMap) -> None:
-    """The paired control: the boxes alone pass it, so the envelope rejected it."""
-    arm = ARMS[kind](jmap)
+def test_without_the_envelope_the_same_setpoint_is_sent(jmap: JointMap) -> None:
+    """The paired control: the boxes alone pass it, so the envelope rejected it.
+
+    Dry-run arm only since 2026-12-14: the real arm no longer HAS a box-only
+    mode (see the tests below), which is the point of that change.
+    """
+    jmap.check_setpoint(OVER_THE_STOP)
+    arm = ARMS["dry_run"](jmap)
     arm.send(OVER_THE_STOP)
     assert len(_sent(arm)) == 1
+
+
+# --------------------------- the measured rule applies wherever the arm is used
+
+def test_the_package_map_carries_the_measured_envelope() -> None:
+    jm = palletizer_joint_map()
+    assert jm.coupled is not None and jm.coupled.ready
+    assert Path(jm.coupled.source).name == "j2j3_envelope.csv"
+    # The measured shape: J3's upper stop at J2 = 80 deg is far below the box.
+    _, hi = jm.coupled.bounds(80.0)
+    assert 15.0 < float(hi) < 35.0
+    with pytest.raises(ValueError, match="envelope"):
+        jm.check_setpoint(OVER_THE_STOP)
+    # Broken variant: the same factory without the rule passes the setpoint.
+    palletizer_joint_map(envelope=None).check_setpoint(OVER_THE_STOP)
+
+
+def test_the_package_map_agrees_with_the_model_joints() -> None:
+    jm = palletizer_joint_map(envelope=None)
+    assert jm.names == ("rot", "link1", "link2")
+    assert jm.api_ids == (1, 2, 3)
+    assert dict(jm.api_limits_deg) == dict(PALLETIZER_API_LIMITS_DEG)
+
+
+def test_the_real_arm_applies_the_envelope_to_a_box_only_map(jmap: JointMap) -> None:
+    """A caller that forgot the envelope still cannot drive past the stop."""
+    assert jmap.coupled is None
+    arm = MyPalletizerArm(None, jmap, transport=FakeMyCobot())
+    assert arm.jmap.coupled is not None and arm.jmap.coupled.ready
+    with pytest.raises(ValueError, match="envelope"):
+        arm.send(OVER_THE_STOP)
+    assert _sent(arm) == [], "a rejected setpoint still reached the transport"
+    # A pose inside the envelope still goes through.
+    arm.send(np.deg2rad([0.0, 20.0, 30.0]))
+    assert len(_sent(arm)) == 1
+
+
+def test_the_real_arm_refuses_to_start_without_the_envelope_file(
+    jmap: JointMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import erp.robot.mypalletizer as mp
+
+    missing = tmp_path / "j2j3_envelope.csv"
+    monkeypatch.setattr(mp, "load_envelope", lambda: load_envelope(missing))
+    with pytest.raises(FileNotFoundError, match="envelope is missing"):
+        MyPalletizerArm(None, jmap, transport=FakeMyCobot())
+    # A map that carries its own envelope does not need the file.
+    MyPalletizerArm(None, make_jmap(coupled=make_envelope()), transport=FakeMyCobot())
 
 
 @pytest.mark.parametrize("kind", sorted(ARMS))

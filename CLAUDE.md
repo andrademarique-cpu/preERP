@@ -39,10 +39,13 @@ Call the interpreter by full path
 
 Both envs are Python 3.11.15 with numpy 2.4.6, mujoco 3.11.0, mypy
 2.3.1, pytest 9.1.1, matplotlib 3.11.1, pyyaml 6.0.3, pyserial 3.5,
-pyqtgraph 0.14.0, PyQt5 5.15.11, and `erp` installed editable. They
-differ in two ways. **`erp` has no `pymycobot`; `EKF` has 4.0.7.** And
-ruff is 0.16.3 in `erp` against 0.16.4 in `EKF`. Machine A verified
-2026-11-09; machine B verified 2026-09-23.
+pyqtgraph 0.14.0, PyQt5 5.15.11, pymycobot 4.0.7, and `erp` installed
+editable. They differ in one way: ruff is 0.16.3 in `erp` against 0.16.4
+in `EKF`. **`erp` had no `pymycobot` until 2026-12-09.** Running
+`demo_teleop_real.py --arm real` failed with `ModuleNotFoundError` in
+`MyPalletizerArm.__init__`, before any port opened. 4.0.7 was then
+installed to match `EKF`; it pulled in `bleak` and `winrt-*`. Machine A
+verified 2026-12-09; machine B verified 2026-09-23.
 
 **Earlier versions of this paragraph flipped twice** (2026-09-22,
 2026-09-23). Each author "corrected" the other with a `conda env list`
@@ -82,17 +85,18 @@ pip install -e ".[dev]"                 # add [app] for real hardware, [viz] for
 conda env create -f environment.yml     # installs -e .[dev,viz]; creates `erp` (machine B uses `EKF`)
 
 # The checks CI runs, in the order ci.yml runs them.
-# Re-run 2026-11-30 on machine A (`erp`), clean tree at f29962c (main); every
-# figure below still held. The first run was 2026-11-15 at a4cd8cb:
-ruff check software/src software/tests  # 5 ERRORS, all in software/tests/test_EKF.py -- see below
-mypy software/src                       # strict; clean (50 files)
+# Re-run 2026-12-09 on machine A (`erp`) at 383a62f (main; only untracked
+# files dirty), and every figure below still held, golden check included.
+# The earlier runs were 2026-11-30 at f29962c and 2026-11-15 at a4cd8cb:
+ruff check software/src software/tests  # clean (A, 2026-12-14, after deleting test_EKF.py -- see below)
+mypy software/src                       # strict; clean (53 files)
 grep -rEl ...                           # import-direction, the 3rd step -- BEFORE pytest; prints nothing
-pytest -q                               # 413 passed, 1 skipped, ~4 s (A, 2026-11-17, FSR work committed)
+pytest -q                               # 445 passed, 1 skipped, ~5 s (A, 2026-12-14, untracked FSR model + test_metricas in the tree)
 
-# software/tests/test_EKF.py (added in e9bfb13, still there at a4cd8cb) is a
-# scratch file: three unused imports and `print("Todo good")`. No tests in it.
-# It breaks ruff (I001 + 4x F401), and therefore CI. Delete it, or turn it
-# into a real test. It is the ONLY thing keeping this branch's CI red.
+# software/tests/test_EKF.py (added in e9bfb13) was a scratch file: three
+# unused imports and `print("Todo good")`, no tests. Its 5 ruff errors
+# (I001 + 4x F401) were the only thing keeping CI red. Deleted 2026-12-14
+# (working tree; not yet committed).
 
 # The earlier red test is FIXED. f0a8e49 had made test_the_scenery_is_index_safe
 # assert that the plant's floor does not collide. That assertion now lives in
@@ -198,8 +202,8 @@ installed `.[dev]` and type-checked a tree missing its central
 dependency. The `[app]` extra is now device access only: `pyserial` for
 the Teensy, `pymycobot` for the arm, both imported lazily.
 
-**Both `[app]` packages are installed in `EKF`** (pyserial 3.5,
-pymycobot 4.0.7, verified 2026-09-23). As a result, a local `pytest`
+**Both `[app]` packages are installed in both envs** (pyserial 3.5,
+pymycobot 4.0.7; `EKF` verified 2026-09-23, `erp` since 2026-12-09). As a result, a local `pytest`
 **never** tests either lazy-import boundary: `erp.robot` -> `pymycobot`
 and `sensors/imu_serial.py` -> `pyserial`. The only check on them is CI,
 which installs `.[dev]` alone. A green local run says nothing about how
@@ -431,6 +435,16 @@ they only make sense together.
    Whether blindness is *sound* depends entirely on the model handed to
    it — see the next point.
 
+   **`EKF.huber` (2026-12-14) is an opt-in per-channel Huber inflation**,
+   `None` by default, so the golden run is untouched. With a `k`, a channel
+   more than `k` sigma out of its own `S` (not of `R`) enters with `R`
+   inflated to exactly `k` sigma. `demo_teleop_real.py` sets 3. It exists
+   because one off-axis gyro spike (300 sigma against a nominal, unmeasured
+   `sig_gyro` 0.005) threw link1 20 degrees on the arm, and the filter never
+   came back: with the activation uncertain, `S` on the accelerometers is so
+   large that gravity anchors nothing. `docs/demo_teleop.md` section 14c has
+   the replay numbers.
+
    `update(z, rows, R=None)` accepts a per-measurement `R` and otherwise
    falls back to `self.R[ix_(rows, rows)]`. Both give the same answer
    today because the sensor's `R` is built as that same block; they
@@ -446,6 +460,29 @@ they only make sense together.
    paths that `from_xml_string` cannot resolve. The un-edited plant model
    is the one used to *generate* truth, never the one the filter runs on;
    `test_plant.py` asserts the plant *fails* the `na == 3` contract.
+
+   **`blind_variant(joint_limits=False)` drops the joint stops from the
+   filter's model, and both teleop demos use it (2026-12-14).** link1's
+   rest pose *is* its lower stop (`range="0 1.57"`, home 0), so the
+   estimate, which jitters by tenths of a degree, sat below 0 in 69% of a
+   53 s session, and the stop kept switching on and off inside the filter.
+   One predict with link1 at −7.3e-7 rad (inside the finite-difference
+   step) moving at −1 rad/s gave `|eig F|` **464.6**. The filter then held a
+   9° wrong activation against the stop and was lost 26 s later (52° error,
+   NIS 79 000). Without the stops: radius 1.000, NIS mean 767 → 22. It is
+   the same reason contact stays out of the dynamics (item 7).
+   - **The default stays `True` because the golden run touches the same
+     stop**: `False` moves `XH_ekf` beyond `rtol=1e-12`, though
+     `nis_median_moving` stays 29.1. Flipping the default means
+     regenerating the fixture.
+   - Softer stops (`solref` 0.1–1 s) measured the same as none, but keep
+     the switch; that is why they were not chosen.
+   - Commands are still limited (`ctrlrange`, `check_setpoint`, the J3(J2)
+     envelope), and the plant keeps its stops.
+   - `test_plant.py` pins the exact state that broke, with and without
+     stops.
+   - `medir_penetracion.py` builds `Teleop` with the old default (stops on),
+     so its quoted numbers still reproduce.
 
 5. **`core/types.py` — `Measurement`.** A reading is `(z, timestamp,
    rows, R, source)`, where `rows` are **indices into
@@ -516,12 +553,26 @@ they only make sense together.
      FSR; 60 Hz gives 0.80 mm. That 60 Hz run raised the IMU rate too,
      so it does not isolate the contact rate alone. Noise σ 0.2 N vs 0
      is bit-identical.
-   - **The real FSR is characterised in
-     `electronics/FSR/ensayo-fsr-20261109-1931.csv`** (Git LFS since
-     2026-11-17; 50 load cycles, two load cells, divider mV, R). Read
-     before trusting the 1 N threshold: the real sensor turns on at
-     ~0.6 N, at 1 N its median reading is barely above rest (p10 at rest),
-     and it flattens near 2 V around 15 N, below the plant's 24–32 N.
+   - **The real FSR was characterised in
+     `electronics/FSR/ensayo-fsr-20261109-1931.csv`** (Git LFS; 50 load
+     cycles, two load cells, divider mV, R). Read it before trusting the
+     1 N threshold: the real sensor turns on at ~0.6 N, at 1 N its median
+     reading is barely above rest (p10 at rest), and it flattens near 2 V
+     around 15 N, below the plant's 24–32 N.
+     **`383a62f` removed that file** and added a *different* recording,
+     `ensayo-fsr-20261109-1931_celda1kg.csv`, with the same columns and 51
+     cycles but **F max 10.6 N and V max 1.53 V**, against the old file's
+     17.2 N and 2.08 V (measured 2026-12-09). So "flattens near 2 V around
+     15 N" cannot be checked against `HEAD`; the old file is still
+     `git show 383a62f~1:<path>`. Its analysis is
+     `notebooks/ensayo_fsr_celda1kg.ipynb`.
+   - **A simulated FSR output now exists, and nothing uses it yet**
+     (2026-12-09). `erp.calibration.fsr.FSRModel` maps geometric
+     penetration to the FSR's mV, with a dead zone measured from h1, not
+     from geometric contact. `docs/fsr_model.md` has the fit, the rig check
+     and its limits. On the arm as configured it reads 0 always: `fsr_tip`
+     never sinks past h1. The `fsr_force` row above is still the touch force
+     in N.
 
    Why the dynamics stay contact-free, measured with
    `scripts/medir_penetracion.py`: with the solid floor in the blind
@@ -682,6 +733,22 @@ These were measured, not assumed, and re-deriving them is expensive:
   - Do not give a script its own `solref`. Contact is simulation config,
     not a run option. `PEN_ON_M` in `medir_penetracion.py` follows it
     (0.4 mm).
+  - **`383a62f` deleted every comment in `contacto.xml` and
+    `MyPalletizer260_fsr.xml`, and changed no values.** `git diff -w`
+    shows only removed comments and blank lines. This section is now the
+    only record in the tree of why the class has these values. The full
+    comments are in `git show 383a62f~1:<path>`. One fact lived **only** in
+    the FSR XML's header: `MyPalletizer260_fsr.xml` is a full **copy** of
+    `MyPalletizer260.xml`, not a wrapper, because an `<include>` cannot add
+    geoms inside an included body. Any change to the base (limits, damping,
+    keyframe) has to be repeated in it by hand. `test_plant.py` steps both
+    and catches a desync.
+  - **`Silicone_fsr.xml` (`383a62f`) is a bench model, not the arm.** It
+    drops a free sphere on the floor, with its own `solref`/`solimp`
+    fitted to the 1 kg-cell bench run: 0.25 N load error, against 1.04 N
+    for plain `herramienta`. Its own comment says **not to copy them to
+    the arm**: the fit depends on an assumed density, and `fsr_tip` feels
+    the arm's effective mass.
 - **Initialise from the servoed equilibrium, not zeros.**
   `erp.sim.plant.warmup_to_rest` warms up 100 steps under the command.
   Measured `link2_acc_x` at rest: **9.810** from the warmed equilibrium,
@@ -820,18 +887,18 @@ re-derive. Each has a test that would fail if it stopped being true.
 | `software/src/erp/models/` | `base` (`DiscreteDynamics` and `ContactGeometry` protocols), `linear` (`LinearDynamics`, `affine_predict`), `finger_config` (legacy finger dataclasses, dead) | numpy only; **no mujoco** — that is what makes the no-mujoco EKF test possible |
 | `software/src/erp/sim/` | `mujoco` (`f_dyn`/`F_dyn`/`h_dyn`/`H_dyn`, the paired forms, `linearize`, `make_Q`, `state_dim`), `plant` (`load_model`, `blind_variant`, `warmup_to_rest`, `sensor_layout`, and the contact helpers `geoms_por_clase` / `distancias` / `distancia_con_jacobiana`, which classify geoms by `contype`/`conaffinity`, not by name), `dynamics` (`MujocoDynamics`, `MujocoContactGeometry`) | mujoco yes, `erp.sensors` never |
 | `software/src/erp/estimators/` | `ekf` — `EKF` over a `DiscreteDynamics`; no `MjModel`, no mujoco import. `ekf_fsr` — `EKFFSR(EKF)`, plus a `ContactGeometry` and `update_contacto(bool)` (architecture item 7) | builds on `models/` + `core/` |
-| `software/src/erp/robot/` | `base` (`ArmInterface`, `JointMap`, `CoupledLimit`), `dry_run` (`DryRunArm`), `mypalletizer` (`MyPalletizerArm`) — **command sink, never a measurement source**. **Each arm's `send` runs `JointMap.check_setpoint` before touching its transport** (API box + the measured J3(J2) envelope when `JointMap.coupled` is set), so an out-of-range setpoint raises and nothing is queued or written; one contract test over both arms pins it. `MyPalletizerArm` refuses an envelope with < 2 recordings per side before opening the port. The envelope is `data/processed/j2j3_envelope.csv`; only `demo_teleop_real.py` loads it so far | may depend on `core/`; nothing in the estimation stack may import it |
+| `software/src/erp/robot/` | `base` (`ArmInterface`, `JointMap`, `CoupledLimit`), `dry_run` (`DryRunArm`), `mypalletizer` (`MyPalletizerArm`) — **command sink, never a measurement source**. **Each arm's `send` runs `JointMap.check_setpoint` before touching its transport** (API box + the measured J3(J2) envelope when `JointMap.coupled` is set), so an out-of-range setpoint raises and nothing is queued or written; one contract test over both arms pins it. `MyPalletizerArm` refuses an envelope with < 2 recordings per side before opening the port. The envelope is `data/processed/j2j3_envelope.csv`. **Since 2026-12-14 it always applies on the real arm**: `palletizer` (`palletizer_joint_map`, `load_envelope`, the API boxes) is the one definition of the arm's map, replacing four hand copies (both notebooks, `demo_teleop_real.py`, `test_robot.py`), and `MyPalletizerArm` attaches the measured envelope to any map given without one, refusing to start if the file is missing. The MuJoCo models still have per-joint boxes only, so a sim plant driven outside the command path can reach poses the arm cannot | may depend on `core/` and `io.paths`; nothing in the estimation stack may import it |
 | `software/src/erp/trajectory.py` | `sine_sweep`, `resample` — the setpoint profile | numpy only |
 | `software/src/erp/sensors/` | `base` (`Sensor` ABC), `stream` (threaded base), `imu_serial` (`IMUDecoder`, `SerialIMUSensor`), `replay`, `sim`, `clock` (`ClockSync` — device→host, *not* `core.clock`), `mujoco` (`rows_of`, `make_R`), `live` (`LiveSimSensor`, a `Sensor` over a *running* plant — added with the teleop demo, not an ADR-0002 phase). `calibration_from_samples` is **re-exported, not defined here** — it moved to `calibration/` at P6 | may depend on `core/` and `calibration/` |
 | `software/src/erp/io/` | `log` (`MeasurementLog`), `paths` (`repo_root`, `resolve_repo_path`, `resolve_model_path`), `config` (P7 — `load_config`, `build_decoder`, the frozen config dataclasses, `ConfigError`). **English** | `core/` only for `log`/`paths`. `config` imports `sensors.IMUDecoder`, so it is deliberately **not** re-exported from `io/__init__.py` — `import erp.io` must stay core-only, because `fusion/` may import `erp.io` and may never reach `sensors/`. A subprocess test pins it |
 | `software/src/erp/fusion/` | `runner` — `FilterRunner` (timestamps → filter steps), `History`, `Estimator` protocol. **English**, beside `core/`/`io/`, not beside `estimators/`: it decides *when* the filter steps, never what it computes. Landed at P5; the old `FusionEngine` it replaces was deleted and shares no design with it | builds on `core/` + `models/`; **never** `sensors/`, `robot/` or a wall clock |
-| `software/src/erp/calibration/` | `rest` — `calibration_from_samples` (moved here from `sensors/imu_serial.py` at P6, still re-exported there), `rest_bias` (the offline counterpart of `SerialIMUSensor.calibrate`). **English** | `core/` + numpy **only**; `sensors/` imports this, never the reverse |
-| `software/src/erp/analysis/` | `lag` (`estimate_lag`), `site` (`propagate_to_site`), `consistency` (`ConsistencyReport`, `consistency_report`). Landed at P8. `penetracion` (`penetracion`, `resumen_penetracion`, numpy only), since `e9bfb13`. **Spanish** — forced: § 5.3 required moving the first two with their Spanish docstrings intact | `core/` + `sim/`; imports mujoco (via `h`/`H`), so a test that exercises it end to end carries the `mujoco` marker |
-| `software/src/erp/viz/` | `geometry` (`sigma_per_axis`, `ellipsoid_axes`, `principal_tilt_deg` — pure numpy), `theme`, `figures` (`three_way`, `sensor_compare`, `effector_band`); and, from the teleop demo, `strips` (`RingBuffer`), `ghost` (`draw_ghost` — the fourth mujoco caller) and `live` (the pyqtgraph window, `[live]` extra). Landed at P8; the old "geometry only, no backend imports" rule was overturned by ADR-0002 § 4.2. **English** | matplotlib allowed, gated behind `[viz]`. `__init__.py` re-exports **only** `geometry` and nothing else -- not `strips`, `ghost` or `live` -- so `import erp.viz` stays numpy-only and CI (which installs `.[dev]`) can import it |
+| `software/src/erp/calibration/` | `rest` — `calibration_from_samples` (moved here from `sensors/imu_serial.py` at P6, still re-exported there), `rest_bias` (the offline counterpart of `SerialIMUSensor.calibrate`). `fsr` (2026-12-09) — `FSRModel`, `fit_fsr_model`, `FSR402_SILICONE`: the FSR402 under the silicone dome, geometric penetration → mV → ohm, fitted to the 1 kg-cell bench run; see `docs/fsr_model.md`. **English** | `core/` + numpy **only**; `sensors/` imports this, never the reverse |
+| `software/src/erp/analysis/` | `lag` (`estimate_lag`), `site` (`propagate_to_site`), `consistency` (`ConsistencyReport`, `consistency_report`). Landed at P8. `penetracion` (`penetracion`, `resumen_penetracion`, numpy only), since `e9bfb13`. `metricas` (2026-12-14, numpy only): the estimate against a reference read from the arm. It provides `error_juntas`, `mejor_desfase`, `nees_juntas`, `confusion_contacto`, `episodios`, `latencias_inicio` and `nis_por_ventana`. `nees_juntas` takes the full position block of P, and its test shows why: a diagonal-only NEES has the right mean and hides a 5 σ error along the ellipse's thin axis (NEES 0.41 against 25). **Spanish** — forced: § 5.3 required moving the first two with their Spanish docstrings intact | `core/` + `sim/`; imports mujoco (via `h`/`H`), so a test that exercises it end to end carries the `mujoco` marker |
+| `software/src/erp/viz/` | `geometry` (`sigma_per_axis`, `ellipsoid_axes`, `principal_tilt_deg` — pure numpy), `theme`, `figures` (`three_way`, `sensor_compare`, `effector_band`); and, from the teleop demo, `strips` (`RingBuffer`), `ghost` (`draw_ghost` — the fourth mujoco caller) and `live` (`LivePlots`, the pyqtgraph strips, `[live]` extra; `show=False` builds them hidden for a caller to dock, which is how the teleop demos use them since 2026-12-09. Same date: the NIS target line was drawn at 1e12, not 12, because a log-mode `InfiniteLine` takes log10 -- fixed, so earlier screenshots of that strip mislead). Landed at P8; the old "geometry only, no backend imports" rule was overturned by ADR-0002 § 4.2. **English** | matplotlib allowed, gated behind `[viz]`. `__init__.py` re-exports **only** `geometry` and nothing else -- not `strips`, `ghost` or `live` -- so `import erp.viz` stays numpy-only and CI (which installs `.[dev]`) can import it |
 | `software/tests/` | 414 tests (A, 2026-11-15) (the per-file counts below are older; re-count rather than quote them). `conftest` (fake serial port + IMU layout), `test_sensor_contract` (one suite over all three `Sensor`s), `test_imu_serial`, `test_clock`, `test_replay_log`, `test_paths`, `test_plant` (10, incl. the scenery guards), `test_golden_run`, `test_robot` (incl. the J3(J2) envelope guard, run over both arms), `test_trajectory` (incl. `slew_limit`, each case paired with a broken variant), `test_core_clock`, `test_dynamics`, `test_ekf_linear`, `test_fusion_runner` (47, no mujoco — carries a verbatim copy of the old `run_imu_ekf` as a bit-identity oracle), `test_calibration` (11, 9 of them fast — same oracle trick against notebook cell 19's block), `test_config` (24, 21 of them fast — every malformed-config case paired with the good file it mutates), `test_analysis` (20 — verbatim oracles for the two moved functions, plus a broken variant per metric), `test_viz` (13 — the ellipse arithmetic runs always, the figures skip without `[viz]`), `test_live_sensor` (12, all fast — the live sampler's grid and latency), `test_viz_live` (14, 9 fast — the ring buffer always, the ghost geoms behind the `mujoco` marker; the ghost half uses `mjv_updateScene` as its oracle, never a hand-written `dataid`) | — |
-| `scripts/` | `make_golden_run.py` — generates and re-checks the golden fixture. **Emptied at P8**: it now holds `run_pipeline`, `_metadata` and `main` and nothing else, i.e. configuration and a call. `demo_three_way.py` — the live three-way demo (plant truth vs noisy virtual sensor vs EKF estimate), P8's acceptance artifact. `demo_teleop.py` — the interactive teleop demo, outside the roadmap; `efc8df7`'s render bugs were fixed on 2026-09-22 and `/goal` is its guide. `demo_teleop_real.py` — its hardware sibling (2026-09-23): the same loop driving the real arm through `MyPalletizerArm` with the notebook's cells 18–19 EKF on the real IMUs; defaults to `--arm dry --imu sim`, **not yet run on hardware**, see `docs/demo_teleop.md` § 14b. It imports `demo_teleop` for the keymap and panel and carries a third copy of the notebook's `JMAP`. All four **Spanish** | not linted by CI, and not type-checked either (`mypy software/src` does not reach them) |
+| `scripts/` | `make_golden_run.py` — generates and re-checks the golden fixture. **Emptied at P8**: it now holds `run_pipeline`, `_metadata` and `main` and nothing else, i.e. configuration and a call. `demo_three_way.py` — the live three-way demo (plant truth vs noisy virtual sensor vs EKF estimate), P8's acceptance artifact. `demo_teleop.py` — the interactive teleop demo, outside the roadmap; `efc8df7`'s render bugs were fixed on 2026-09-22 and `/goal` is its guide. `demo_teleop_real.py` — its hardware sibling (2026-09-23): the same loop driving the real arm through `MyPalletizerArm` with the notebook's cells 18–19 EKF on the real IMUs; defaults to `--arm dry --imu sim`. ~~not yet run on hardware~~ **It has run on the arm**: `data/sessions/20261209-*` and `20261210-*` used `MyPalletizerArm` (found 2026-12-14). See `docs/demo_teleop.md` § 14b and § 14c. **Since 2026-12-14 every saved session is logged tick by tick** by `registro_teleop_real.py` (**Spanish**): filter state, each update and FSR reading, each send with its `send_ms`, and the arm's own `get_angles` read back in a thread (`LectorBrazo`, `--lectura-hz`, `--sin-lectura`). That readback is the bench's reference. `--trayectoria barrido|<csv>` plays a repeatable plan through the same slew and guards; `--guardar` saves a dry run too. `analizar_sesion_real.py <dir> [--variar umbral=,pen_on=,mapa_mm=]` (**Spanish**) replays the session **bit for bit** through `construir_filtro` (the same function the live loop uses), refuses to continue if the replay differs, then replays it with and without the FSR on the same data and scores both against the readback. It imports `demo_teleop` for the keymap and panel and carries a third copy of the notebook's `JMAP`. Since 2026-12-09 it takes `--prop fsr|fsr_escaleras` (+ `--sin-fsr`), mirroring `demo_teleop.py`: `EKFFSR`, contact window, painted dome. With `--imu real` the FSR row is the firmware's `FSR.v_mv` from the same serial line, in **mV above the rest level**, not N; the 50 mV threshold (`--fsr-umbral-mv`) is not measured on the arm. See `docs/demo_teleop.md` § 14b **Since 2026-12-09 both teleop demos open ONE window** (`ventana_teleop.py`, also **Spanish**): no passive viewer -- the scene renders off-screen through `mujoco.Renderer` into a Qt widget, with the strips and the panel docked beside it. Keys are Qt's, with release, so joints move only while held, on the real arm too. See `docs/demo_teleop.md` § 5.1. All of them **Spanish** | not linted by CI, and not type-checked either (`mypy software/src` does not reach them) |
 | `data/processed/` | `golden_ekf_run.npz`, the frozen run (Git-LFS). `j2j3_envelope.csv`, the fitted J3(J2) envelope that `CoupledLimit` reads; regenerated by the fit cell in `Palletizer.ipynb`, history in `docs/j2j3_envelope_handoff.md`. `plan_escaleras.csv`, the stair tour written by `planear_escaleras.py` | — |
-| `scripts/` (after `07f7ce8`) | Three new **Spanish** scripts. `espejo_brazo.py` mirrors the real arm into MuJoCo, reading joint angles over serial; by default **it releases the servos** (`--no-soltar` to keep them; `--sin-brazo` for no hardware). `planear_escaleras.py` builds a collision-free cubic-spline tour over the six measured stair poses; `--sin-evitar` is its falsification. `medir_penetracion.py` counts how far the blind estimate passes into solids, per scenario and per filter model (`--fsr` for `EKFFSR`). `demo_teleop.py` gained `--prop fsr` and `Teleop(geometria_xml=, pen_on=)` | not linted or type-checked by CI |
+| `scripts/` (after `07f7ce8`) | Three new **Spanish** scripts. `espejo_brazo.py` mirrors the real arm into MuJoCo, reading joint angles over serial; by default **it releases the servos** (`--no-soltar` to keep them; `--sin-brazo` for no hardware). `planear_escaleras.py` builds a collision-free cubic-spline tour over the six measured stair poses; `--sin-evitar` is its falsification. `calibrar_escaleras.py` (2026-12-14, **Spanish**) re-measures the stairs after they move: servos released, the dome rested on each stair top a few times, the tip's (x, y) from the FSR model's kinematics. It writes a new `stair_poses_{raw,promedio}_<date>.csv` (the newest, so `planear_escaleras.py` uses it) and, after confirmation, only the x/y of each `esc_*` in `prop_escaleras_reales.xml`; z and block height stay ruler values, because the model's adapter is ~4 mm long. `--desde-csv` runs it with no arm. Each measured stair is assigned by HEIGHT to the block of its staircase whose top is nearest the tip: on 2026-12-14 the first real run had B1 and B3 touched in reverse (+57.9 / -60.6 mm from their tops), and renaming put all six at -0.3 to -2.1 mm and moved them 12-21 mm. Only a stair that fits no block gets a new height (`--sin-renombrar` forces that, as the falsification). The XML and `stair_poses_*_20261214_204627.csv` from that run are applied, uncommitted. Checked offline on the 2026-10-28 poses: blocks move 2.8-10 mm, each pose lands on its block, and the old XML fails that same check by 1.2-8.3 mm. `medir_penetracion.py` counts how far the blind estimate passes into solids, per scenario and per filter model (`--fsr` for `EKFFSR`). `demo_teleop.py` gained `--prop fsr` and `Teleop(geometria_xml=, pen_on=)`. `serial_plotter.py` (2026-12-07, **Spanish**) is a bench tool: a pyqtgraph live plot of the Eris firmware's ASCII stream (`IMU_0.ax:…`, and `FSR.v_mv`, the FSR402 divider voltage in mV on pin 14 -- raw, 10 kΩ to GND, the same divider as the bench CSV), finding the Teensy by VID. It opens the port with pyserial directly and feeds nothing into `erp`. It is not a `Sensor` and must not become the estimator's input path. The firmware it reads, ErisMPUFSR, is a PlatformIO project **outside this repo** (`Documents/PlatformIO/Projects/ErisMPUFSR` on machine A), built from `firmware/ErisMPU/` plus `eriscommon` from github.com/JonathanCamargo/ArduinoLibraries. `ajustar_fsr.py` (2026-12-09, **Spanish**) fits `erp.calibration.fsr` on the odd bench cycles, replays the even ones through `Silicone_fsr.xml`, and prints the falsifications plus a paste-ready `FSR402_SILICONE`. It edits no file | not linted or type-checked by CI |
 | `.claude/skills/goal/` | `SKILL.md` + `references/teleop.md` (verified MuJoCo/pyqtgraph mechanics and traps) + `references/invariants.md` (what a change must not break) — the guide to `scripts/demo_teleop.py`, invoked as `/goal`. The only project-local skill | — |
 | `notebooks/` | `mypalletizer260EKF.ipynb` — **the driver application**; `viewer.ipynb` (MuJoCo viewer + `SimLog`); `finger_imu_toolkit.ipynb` (finger EKF rebuilt on `erp`); `finger_imu_practice.ipynb` (reference); `Palletizer.ipynb` (reference, plus the live J2 → J3 envelope study since `07f7ce8`) | may import anything |
 | `mechanical/mujoco_assets/` | `<dir>/MyPalletizer260.xml` + STL meshes, `axis_xyz.xml`, `scene.xml` (sky + checkered ground + offscreen framebuffer, one `<include/>` — **no longer visual only**, the floor collides), `prop_box.xml`, `prop_stair.xml`, and the two wrapper models that include them (`MyPalletizer260/MyPalletizer260_{box,stair}.xml`). **Git tracks the directory with a capital `P`, and CI is case-sensitive.** All the XML comments here are **Spanish**. **`link2`'s `range` and `ctrlrange` reach negative J3 since 2026-10-21** (−1.6057 / −1.6055 rad, just inside the API's −92°; were `0 …`), because the measured lower stop is negative. `make_golden_run.py --check` stayed green at `rtol=1e-12`: the old 0 limit was never active in the golden run. The J3(J2) coupling is **not** in the XML — a `range` is a per-joint box; `JointMap.coupled` enforces it on commands | — |
@@ -839,7 +906,7 @@ re-derive. Each has a test that would fail if it stopped being true.
 | `data/raw/` | three short IMU logs (raw device columns, calibrated columns, and a layout-named variant) + `palletizer_traj.npz` + two `j2j3_envelope_raw*.csv` (hand-moved joint sweeps, `07f7ce8`) + `stair_poses_*.csv` (hand-measured stair-touch angles; scripts read the **newest** `stair_poses_promedio*.csv`. The 2026-10-21 set was measured **without** the FSR adapter, so its tip sits 36.5 mm too high) | — |
 | `mechanical/mujoco_assets/` (after `07f7ce8`) | New wrappers: `MyPalletizer260_fsr.xml` (the FSR adapter: cylinder plus a `fsr_tip` dome over a `<touch>` pad; the `efector` site is at the dome. Its inline `solref -1e5 -1e3` was replaced in `a4cd8cb` by the `herramienta` class from `contacto.xml`, see "Tool contact" under Hardware facts), `MyPalletizer260_escaleras.xml`, `MyPalletizer260_fsr_escaleras.xml`, and `prop_escaleras_reales.xml` (the measured real stairs). Contact classes are **`contype`/`conaffinity` bits** that `geoms_por_clase` reads: solids carry `conaffinity = 2`. Keep that convention in any new prop | — |
 | `ros2_ws/src/erp_ros/`, `docs/hardware/`, `electronics/` | **empty** (`.gitkeep` only) | — |
-| `firmware/` | `potentiometer_logger/potentiometer_logger.ino` only — the Teensy IMU firmware is not in this repo | out of scope for Python changes |
+| `firmware/` | Tracked: `potentiometer_logger/potentiometer_logger.ino` only. **On disk (machine A, 2026-12-09) there is also an untracked `firmware/ErisMPUFSR/`**, the PlatformIO IMU + FSR firmware that `serial_plotter.py` reads. The `scripts/` row above and that script's docstring still say it lives outside the repo. Its own `.gitignore` covers `.pio/` (9.9 MB of the 11 MB). Its README says it streams at **250 Hz**. That is the sampling rate; ASCII mode printed at 20 Hz until 2026-12-14, when `-DERIS_ASCII_PERIOD_MS=10` in `platformio.ini` made it ~100 Hz (flashed; 1001 complete lines in 10 s on COM6). The ~20 Hz that "Known open items" assumes is now historical; the filter's behaviour at 100 Hz has not been measured on the arm. Its `platformio.ini` carries a **local patch** to `lib/eriscommon/eris_rtos.h` that must be re-applied on update, and since 2026-12-14 a second one to `eris_streaming.h`: in ASCII mode it fetched only 10 of the 12.5 samples per 50 ms tick, so the 64-slot buffer stayed full and every line (IMU **and** FSR) was ~216 ms old. On the arm that measured as the gyro 235 ms behind `get_angles`, most of the teleop estimate's lag. Patched to drain to the newest sample; it compiles, and has not been flashed or re-measured (`docs/demo_teleop.md` § 14c). Decide whether to commit it before you treat it as part of the tree | out of scope for Python changes |
 | `docs/theory/`, `docs/adr/` | derivations and decision records — both describe the finger stack | — |
 | `docs/demo_teleop.md` | the teleop demo's pipeline end to end: the two models, the scheduler, `LiveSimSensor`, the EKF's predict/update, `FilterRunner`, **`buffer_horizon`** and the ghost. **Spanish** — it documents `scripts/demo_teleop.py` and the `estimators/`/`sim/` side. Current, not historical | — |
 
@@ -944,8 +1011,8 @@ goes stale on its own. **The ADR-0002 work is now committed.**
 **On 2026-11-17 `main` was fast-forwarded to `feat/ekf-fsr`**, after the
 FSR-measurement-row work was committed on top of `a4cd8cb`. It was then
 merged with `origin/main` (`2478c52`, picking up PR #7's merge commit
-`0ec8ca8`) and pushed: on 2026-11-30 local `main` and `origin/main` both
-sit at `f29962c`. `docs/cambios-fsr-2026-11.md` (**Spanish**) records that work:
+`0ec8ca8`) and pushed. On 2026-12-09 local `main` and `origin/main` both
+sit at `383a62f`. `docs/cambios-fsr-2026-11.md` (**Spanish**) records that work:
 - the FSR as a `Measurement` row;
 - the contact window in the teleop demo;
 - the half-built `scripts/ajustar_cupula.py`;
@@ -959,6 +1026,17 @@ Git LFS, and **no script in the tree writes them**. Nothing under
 `outputs/` (grepped 2026-11-30). The script that made them was never
 committed. Ask before you regenerate, delete or cite them. If more
 renders land there, decide on LFS first.
+
+**`383a62f` (2026-12-01, `FSR silicone Solref/Solimp Tuned`)** added the
+1 kg-cell bench run: `notebooks/ensayo_fsr_celda1kg.ipynb`,
+`electronics/FSR/*celda1kg*` (CSVs + four PNGs) and
+`mechanical/mujoco_assets/Silicone_fsr.xml`. It also replaced the old
+bench CSV and stripped the XML comments; see "Tool contact" and the FSR
+bullet in architecture item 7. **It left `scripts/ajustar_cupula.py`
+broken by default**: `CSV_DEFECTO` and its docstring still name
+`ensayo-fsr-20261109-1931.csv`, which no longer exists, and so does
+`docs/cambios-fsr-2026-11.md`. Pass the CSV explicitly. Before you
+"fix" the default, decide which recording the script is meant to fit.
 
 These commits landed after `07f7ce8`:
 
@@ -976,7 +1054,8 @@ These commits landed after `07f7ce8`:
 - `e9bfb13` (`clip measurements`): `analysis.penetracion`,
   `medir_penetracion.py`, the contact-distance helpers in `sim/plant.py`.
   It also **fixed the red test** (see the collision section) and added
-  the stray `test_EKF.py`, which is why ruff is red now.
+  the stray `test_EKF.py`, which kept ruff red until it was deleted
+  on 2026-12-14.
 - `c29e5b7`: `EKFFSR` and `ContactGeometry` (architecture item 7). Its
   message carries the penetration measurements quoted there.
 - `a4cd8cb` (`Fixes for penetration measurements`, 2026-11-09):
@@ -996,8 +1075,10 @@ did not account for them:
   **The commit message reports an open bug, "EKF getting lost", that is
   recorded nowhere in the tree.** `docs/demo_teleop.md` § 14b does not
   mention it. The message also suggests the real demo has run on the arm,
-  which contradicts "not yet run on hardware" below. Ask before you assume
-  either one.
+  which contradicted "not yet run on hardware" below. **It had**: the
+  2026-12-09/10 sessions under `data/sessions/` used `MyPalletizerArm` (found
+  2026-12-14, and that line is corrected). The "getting lost" bug is still
+  unrecorded; `analizar_sesion_real.py` is the tool built to find it.
 - `632d1b0` — Qt in `[dev]`, see the `[live]` paragraph under Commands.
 - `07f7ce8` (`measuring j3 angles in funciton of j2`) — a **J2 → J3
   envelope** study in `notebooks/Palletizer.ipynb`. The parallelogram
@@ -1070,7 +1151,7 @@ notebook end to end (trajectory → real arm + MuJoCo replay → IMU log →
 EKF → end-effector covariance). At `07f7ce8` (2026-10-21, `EKF`): 372
 tests, 370 pass, 1 failed (the scenery test, fixed since), 1 skipped. At
 `a4cd8cb` (machine A, 2026-11-15): 403 passed, 1 skipped, mypy clean,
-golden check `OK ... a rtol=1e-12`. Ruff is red on `test_EKF.py` alone.
+golden check `OK ... a rtol=1e-12`. Ruff was red on `test_EKF.py` alone until it was deleted on 2026-12-14.
 
 ### The half-landed collision work (committed in `f0a8e49`, 2026-09-23)
 
@@ -1240,9 +1321,17 @@ overconfidence. The full record is ADR-0002's P8 entry.
 Not built: `runtime/`, `ros2_ws/`, and any UKF.
 Online fusion exists
 (`erp.fusion.FilterRunner`) but has only been run against `DryRunArm` +
-`SimSensor`, never against the Teensy. `scripts/demo_teleop_real.py` (2026-09-23) is written to
-do exactly that and was verified headless only -- against `FakeMyCobot`, `FakePort` and a
-virtual clock. Change this line when it has actually run on the arm, and record what it measured.
+`SimSensor`, never against the Teensy. ~~`scripts/demo_teleop_real.py` was verified headless
+only.~~ **Corrected 2026-12-14: it has run on the arm and the Teensy.** The 2026-12-09/10
+sessions under `data/sessions/` used `MyPalletizerArm`. Without the FSR they gave NIS medians
+5.35, 29.7, 84.8 and 8.41; with the FSR prop, from 32.9 to **5392** (`20261210-010429`, 212
+ON corrections). Two caveats on those numbers:
+- **They undercount.** Until 2026-12-14 `TeleopReal.step` counted `FilterRunner.ingest`'s
+  return value, which is only the LAST update released per call (8% lost in the sim demo).
+  `envolver_update` fixes it.
+- **They cannot be explained from what was saved**: no per-tick state and no measure of where
+  the arm was. Sessions from 2026-12-14 on can be, with `analizar_sesion_real.py`; see
+  `docs/demo_teleop.md` § 14c for the protocol and what was verified without hardware.
 
 Known open items:
 

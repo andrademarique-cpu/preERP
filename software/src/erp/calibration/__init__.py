@@ -11,6 +11,13 @@ the point: a ``calibration`` module reaching back into ``sensors`` is one of
 the indirect violations the CI import grep cannot see.
 """
 
+from erp.calibration.fsr import FSR402_SILICONE, FSRModel, fit_fsr_model
 from erp.calibration.rest import calibration_from_samples, rest_bias
 
-__all__ = ["calibration_from_samples", "rest_bias"]
+__all__ = [
+    "FSR402_SILICONE",
+    "FSRModel",
+    "calibration_from_samples",
+    "fit_fsr_model",
+    "rest_bias",
+]

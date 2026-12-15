@@ -81,6 +81,7 @@ def blind_variant(
     xml_path: str | Path,
     keyframe: str | None = HOME_KEYFRAME,
     floor_collides: bool = False,
+    joint_limits: bool = True,
 ) -> tuple[MjModel, MjData]:
     """El mismo XML con los actuadores pasados a `dyntype="integrator"`.
 
@@ -105,11 +106,41 @@ def blind_variant(
     `erp.viz.ghost` y `test_plant.py` indexan. `floor_collides=True` devuelve
     el comportamiento anterior (piso modelado), para comparar.
 
+    `joint_limits=False` le saca al modelo del FILTRO los topes de junta (el
+    `range` de cada `<joint>`), por la misma razon que el piso: un tope es una
+    restriccion que se prende y se apaga, y el `F` por diferencias finitas a
+    traves de ese borde no es una linealizacion. El `range` queda escrito; solo
+    `limited` pasa a falso. La planta los conserva, y `ctrlrange`,
+    `JointMap.check_setpoint` y la envolvente J3(J2) siguen limitando las
+    consignas: esto no afloja nada de lo que protege al brazo.
+
+    Medido 2026-12-14 sobre una sesion de `demo_teleop.py` (53 s, juntas
+    movidas desde el panel): el reposo de link1 ES su tope inferior (`range`
+    0..1.57, home 0; la planta descansa a +0.09 grados), y el estimado, que
+    tiembla unas decimas, estuvo debajo de 0 el 69% de los ticks. Un predict
+    con link1 a -7.3e-7 rad -- adentro del paso de diferencias finitas -- y
+    -1.0 rad/s dio radio espectral de `F` **464.6** (todos los demas, 1.000):
+    sigma de link1 0.25 -> 590 grados en un paso, despues colapsada a 0.02
+    con la activacion 9 grados corrida y retenida por el tope, y a los 46 s,
+    al subir link1, la activacion salto 35 grados al reves y el filtro se
+    perdio (52 grados de error, NIS 79 000). La misma sesion reproducida con
+    `joint_limits=False`: radio maximo 1.000, NIS media 767 -> 22, error final
+    52 -> 3.8 grados. Topes mas blandos (`solref` 0.1-1 s en vez de 0.02)
+    dieron lo mismo que sacarlos, pero conservan el borde; sacarlos no.
+
+    El defecto es `True` porque el golden corre con topes y SI los toca (el
+    reposo es el mismo): con `False` su `XH_ekf` se mueve mas alla de
+    rtol=1e-12, aunque `nis_median_moving` queda en 29.1. Cambiar el defecto es
+    regenerar el fixture, un acto deliberado. Las demos de teleop pasan `False`.
+
     -> (model, data)
     """
     spec = mj.MjSpec.from_file(str(xml_path))
     for actuator in spec.actuators:
         actuator.dyntype = mj.mjtDyn.mjDYN_INTEGRATOR
+    if not joint_limits:
+        for joint in spec.joints:
+            joint.limited = mj.mjtLimited.mjLIMITED_FALSE
     if not floor_collides:
         floor = spec.geom(FLOOR_GEOM)
         if floor is not None:

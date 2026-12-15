@@ -76,6 +76,16 @@ turns out to be wrong, say so and why; do not quietly pick a different one.
                                    (advance_to_safe)  (never sees ctrl)
 ```
 
+- **Changed 2026-12-09, with the user: the passive viewer is gone.** Both teleop
+  demos now open ONE Qt window (`scripts/ventana_teleop.py`): the scene is
+  rendered off-screen with `mujoco.Renderer` into a Qt widget, and the
+  `LivePlots` strips (`show=False`) and the panel are docked beside it. Why:
+  the passive viewer is a GLFW window Qt cannot hold, so "one window" was really
+  five. Two of the bullets below are therefore historical: the ghost now goes
+  into the renderer's scene with `draw_ghost(..., append=True)` instead of
+  `user_scn`, and the keyboard is Qt's, which reports key release, so joints
+  move while held everywhere. Qt still owns the loop, which is unchanged.
+  Measured: 1.36 ms/frame at 1280x720 with the ghost, 62 Hz tick, 0 discarded.
 - **One window, ghost overlay.** The estimate is drawn into `viewer.user_scn` as
   translucent geoms. Not two windows: MuJoCo supports one passive viewer per
   process, and a second process needs state IPC that drifts.

@@ -275,3 +275,60 @@ def test_a_state_of_the_wrong_size_is_refused() -> None:
     dyn = LinearDynamics(np.eye(3), C=np.eye(3))
     with pytest.raises(ValueError, match="la dinamica pide 3"):
         EKF(np.zeros(2), np.eye(2), np.eye(2), np.eye(2), dyn)
+
+
+# --------------------------------------- Huber channel inflation (2026-12-14)
+
+def _warm(ekf, zs, n=10):
+    rows = np.array([0])
+    for z in zs[:n]:
+        ekf.predict()
+        ekf.update(z, rows)
+
+
+def test_huber_leaves_an_inlier_update_bit_identical(constant_velocity) -> None:
+    dt, A, C, Q, R, x0, P0, zs = constant_velocity
+    plain = EKF(x0, P0, Q, R, LinearDynamics(A, C=C, dt=dt))
+    robust = EKF(x0, P0, Q, R, LinearDynamics(A, C=C, dt=dt))
+    robust.huber = 100.0     # no channel of this run is anywhere near 100 sigma
+    _warm(plain, zs, n=len(zs))
+    _warm(robust, zs, n=len(zs))
+    assert robust.n_robustos == 0
+    np.testing.assert_array_equal(robust.x, plain.x)
+    np.testing.assert_array_equal(robust.P, plain.P)
+
+
+def test_huber_bounds_the_step_of_a_spike(constant_velocity) -> None:
+    dt, A, C, Q, R, x0, P0, zs = constant_velocity
+    k = 3.0
+    eks = [EKF(x0, P0, Q, R, LinearDynamics(A, C=C, dt=dt)) for _ in range(2)]
+    eks[1].huber = k
+    for e in eks:
+        _warm(e, zs)
+        e.predict()
+    plain, robust = eks
+    S = float((C @ plain.P @ C.T + R)[0, 0])
+    spike = float((C @ plain.x)[0]) + 50.0 * np.sqrt(S)    # a 50-sigma reading
+    p00 = plain.P[0, 0]
+    x_before = plain.x.copy()
+    plain.update(np.array([spike]), np.array([0]))
+    robust.update(np.array([spike]), np.array([0]))
+    step_robust = abs(robust.x[0] - x_before[0])
+    step_plain = abs(plain.x[0] - x_before[0])
+    # Scalar case, worked out: the inflated S is (y/k)^2, so the step is
+    # P00 k^2 / |y| < P00 k / sqrt(S) <= k sqrt(P00).
+    assert step_robust <= k * np.sqrt(p00)
+    assert robust.n_robustos == 1
+    # Broken variant: the plain update takes the full 50 sigma at face value.
+    # Its step is P00 y / S against the robust P00 k^2 / y, so the ratio is
+    # (y / (k sqrt(S)))^2 = (50/3)^2 = 277.8, exactly.
+    assert step_plain / step_robust == pytest.approx((50.0 / k) ** 2, rel=1e-9)
+
+
+def test_huber_rejects_a_non_positive_constant(constant_velocity) -> None:
+    dt, A, C, Q, R, x0, P0, zs = constant_velocity
+    ekf = EKF(x0, P0, Q, R, LinearDynamics(A, C=C, dt=dt))
+    ekf.huber = 0.0
+    ekf.predict()
+    with pytest.raises(ValueError, match="huber"):
+        ekf.update(zs[0], np.array([0]))

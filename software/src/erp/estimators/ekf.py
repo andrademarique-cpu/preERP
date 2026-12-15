@@ -43,6 +43,22 @@ class EKF:
                      valor por defecto: `update` acepta una `R` por medicion y
                      la prefiere si se la dan.
     dyn:             la dinamica. `MujocoDynamics` o `LinearDynamics`.
+
+    Attributes
+    ----------
+    huber: float | None
+        None (por defecto): el update de siempre, bit a bit. Un k > 0: un canal
+        cuya innovacion pasa de k desvios de SU PROPIA S (`H P H^T + R`, la
+        diagonal) entra con su `R` inflada hasta quedar justo a k desvios
+        (Huber). No descarta el canal: lo pesa menos, y solo en ese update.
+        Por que existe (medido 2026-12-14, sesion `20261214-163650` del brazo
+        real): un pico del gyro fuera del plano del brazo, -1.54 rad/s contra
+        un sigma nominal de 0.005, entro como 300 sigmas y un solo update corrio
+        link1 20 grados. Despues el filtro no volvio: con la activacion incierta
+        los acelerometros no anclan la gravedad. Rehecho con k = 3: error de
+        juntas 7.85 -> 2.74 deg RMS, maximo 28 -> 8.1 deg, NIS mediana 17.1 ->
+        16.8. Con k el NIS que devuelve `update` es el del update APLICADO, con
+        la `R` inflada; `n_robustos` cuenta los canales inflados.
     """
 
     def __init__(
@@ -62,6 +78,8 @@ class EKF:
             raise ValueError(f"x0 tiene {self.x.size} elementos, la dinamica pide {dyn.nx}")
         # El unico ctrl que ve el filtro. Alocado una vez, en cero, para siempre.
         self.u_blind: Array = np.zeros(dyn.nu)
+        self.huber: float | None = None
+        self.n_robustos = 0
 
     def predict(self) -> None:
         """t_k -> t_{k+1}, un paso de `dyn.dt`.
@@ -109,7 +127,29 @@ class EKF:
                 f"R tiene que ser ({rows_i.size}, {rows_i.size}) para estas rows, "
                 f"es {R_k.shape}"
             )
+        if self.huber is not None:
+            R_k = self._robustecer(y, H, R_k, self.huber)
         return y, self._corregir(y, H, R_k)
+
+    def _robustecer(self, y: Array, H: Array, R_k: Array, k: float) -> Array:
+        """`R_k` con los canales de mas de `huber` desvios inflados (Huber).
+
+        Se mide cada canal contra la diagonal de S, no contra R sola: un canal
+        que el filtro ya sabe incierto (el gyro de un eslabon que se mueve, con
+        la velocidad mal conocida) no es un outlier por tener una innovacion
+        grande. Al inflado, `S_ii` pasa a valer `(y_i / k)^2`.
+        """
+        if not k > 0.0:
+            raise ValueError(f"huber tiene que ser > 0 o None, es {k}")
+        S_diag = np.einsum("ij,jk,ik->i", H, self.P, H) + np.diag(R_k)
+        fuera = np.abs(y) > k * np.sqrt(S_diag)
+        if not fuera.any():
+            return R_k
+        R_k = R_k.copy()
+        i = np.flatnonzero(fuera)
+        R_k[i, i] += (y[i] / k) ** 2 - S_diag[i]
+        self.n_robustos += int(i.size)
+        return R_k
 
     def _corregir(self, y: Array, H: Array, R_k: Array) -> float:
         """La correccion en si, con la innovacion `y` (k,) ya formada. -> NIS.

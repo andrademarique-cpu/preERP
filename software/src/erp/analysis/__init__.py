@@ -18,14 +18,36 @@ con ``mujoco`` cualquier test que lo ejercite de punta a punta.
 
 from erp.analysis.consistency import ConsistencyReport, consistency_report
 from erp.analysis.lag import estimate_lag
+from erp.analysis.metricas import (
+    ConfusionContacto,
+    ErrorJuntas,
+    confusion_contacto,
+    episodios,
+    error_juntas,
+    interpolar,
+    latencias_inicio,
+    mejor_desfase,
+    nees_juntas,
+    nis_por_ventana,
+)
 from erp.analysis.penetracion import ResumenPenetracion, penetracion, resumen_penetracion
 from erp.analysis.site import propagate_to_site
 
 __all__ = [
+    "ConfusionContacto",
     "ConsistencyReport",
+    "ErrorJuntas",
     "ResumenPenetracion",
+    "confusion_contacto",
     "consistency_report",
+    "episodios",
+    "error_juntas",
     "estimate_lag",
+    "interpolar",
+    "latencias_inicio",
+    "mejor_desfase",
+    "nees_juntas",
+    "nis_por_ventana",
     "penetracion",
     "propagate_to_site",
     "resumen_penetracion",

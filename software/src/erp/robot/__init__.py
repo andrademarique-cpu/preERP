@@ -13,5 +13,14 @@ this package; it sits beside :mod:`erp.sensors`, not under it.
 from erp.robot.base import ArmInterface, CoupledLimit, JointMap
 from erp.robot.dry_run import DryRunArm
 from erp.robot.mypalletizer import MyPalletizerArm
+from erp.robot.palletizer import load_envelope, palletizer_joint_map
 
-__all__ = ["ArmInterface", "CoupledLimit", "DryRunArm", "JointMap", "MyPalletizerArm"]
+__all__ = [
+    "ArmInterface",
+    "CoupledLimit",
+    "DryRunArm",
+    "JointMap",
+    "MyPalletizerArm",
+    "load_envelope",
+    "palletizer_joint_map",
+]

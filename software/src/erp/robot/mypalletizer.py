@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Protocol
 
 import numpy as np
@@ -9,6 +10,7 @@ import numpy.typing as npt
 
 from erp.core.types import Array
 from erp.robot.base import ArmInterface, JointMap
+from erp.robot.palletizer import load_envelope
 
 __all__ = ["ArmTransport", "MyPalletizerArm"]
 
@@ -35,14 +37,20 @@ class ArmTransport(Protocol):
 class MyPalletizerArm(ArmInterface):
     """Real arm via pymycobot. Only instantiated when you ask for one.
 
-    **Writing.** ``send_radians`` by default: it writes and returns.
-    ``send_angles`` uses ``has_reply=True``, which BLOCKS waiting for the
-    firmware's reply on every setpoint, and that does not fit at 25 Hz. The
-    price of ``send_radians`` is that it does not consume that reply, so if
-    the firmware answers anyway the bytes sit in the input buffer and the next
-    ``get_angles()`` can read garbage. If readback comes back strange, set
-    ``blocking_send=True`` and lower the stream rate -- you lose rate, but the
-    protocol stays synchronised.
+    **Writing.** ``send_radians`` by default: it writes and returns. Neither
+    it nor ``send_angles`` consumes a reply, so if the firmware answers a
+    setpoint anyway the bytes sit in the input buffer, and the next
+    ``get_angles()`` reads that stale frame, fails pymycobot's genre check and
+    returns ``-1`` (after waiting up to 0.15 s on Windows, ``common.read``).
+    ``scripts/registro_teleop_real.py`` counts those failures on the arm.
+
+    **Correction, 2026-12-14, read in pymycobot 4.0.7:** this docstring used to
+    say that ``send_angles`` passes ``has_reply=True`` and BLOCKS. That is true
+    of the generic ``CommandGenerator.send_angles``, but
+    ``MyPalletizer260.send_angles`` overrides it and sends without
+    ``has_reply``, exactly like ``send_radians``. So ``blocking_send=True``
+    does **not** keep the protocol synchronised on this arm; it only changes
+    which method writes the same bytes.
 
     ``MyPalletizer260`` has no ``set_fresh_mode`` (``MyCobot280`` does), so
     setpoints can QUEUE in the firmware rather than replace one another, and
@@ -56,12 +64,21 @@ class MyPalletizerArm(ArmInterface):
         Serial device, e.g. ``"COM6"``. Ignored when ``transport`` is given.
     jmap:
         Joint map. Commands arrive in model radians and leave in API degrees.
+        **The J3(J2) envelope always applies on this arm** (2026-12-14): a map
+        without one (``jmap.coupled is None``) gets the measured envelope from
+        ``data/processed/j2j3_envelope.csv`` attached here, before any port
+        opens, and ``self.jmap`` is that map. If the file is missing or not
+        ready, construction fails. It is how the arm behaves physically, so no
+        caller -- notebook, script or test -- can command it without the rule.
+        Build the map with :func:`erp.robot.palletizer.palletizer_joint_map`
+        so pre-flight :meth:`JointMap.validate` sees the same rule.
     speed:
         API speed scale, 1..100. A firmware scale, not deg/s.
     baudrate:
         Passed through to pymycobot.
     blocking_send:
-        Use ``send_angles`` (waits for a reply) instead of ``send_radians``.
+        Use ``send_angles`` instead of ``send_radians``. On ``MyPalletizer260``
+        in pymycobot 4.0.7 neither waits for a reply (see above).
     transport:
         An already-constructed pymycobot handle, used instead of building one.
         This is the seam the tests drive, the same way ``SerialIMUSensor``
@@ -78,6 +95,9 @@ class MyPalletizerArm(ArmInterface):
         blocking_send: bool = False,
         transport: ArmTransport | None = None,
     ) -> None:
+        # The rule always applies here; see `jmap` above.
+        if jmap.coupled is None:
+            jmap = replace(jmap, coupled=load_envelope())
         # Before anything can open a port. An envelope with one recording per
         # side has no measured margin and, in its flat zone, carries the value
         # reached by pushing hard -- ~4 deg past where the stop is met gently.
@@ -141,13 +161,11 @@ class MyPalletizerArm(ArmInterface):
         -- leaving the device held until the interpreter exits.
 
         This tries the public method first and keeps the private attribute
-        only as a fallback. The fallback is still here because pymycobot is an
-        optional dependency that is **not installed in this environment**, so
-        which of these names its ``MyPalletizer260`` actually exposes has not
-        been verified against the library. If it turns out to have ``close``,
-        this already prefers it; if it does not, the previous behaviour still
-        happens. What is new is that a close which finds no way to release the
-        port now says so instead of passing silently.
+        only as a fallback. Verified 2026-12-14 against pymycobot 4.0.7
+        (installed in both envs): ``MyPalletizer260`` has ``close()``, which
+        closes ``_serial_port``, so the first branch is the one taken. The
+        fallback stays for other transports. A close which finds no way to
+        release the port says so instead of passing silently.
         """
         if self._closed:
             return
