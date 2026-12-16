@@ -322,6 +322,8 @@ class RegistroReal:
             "plant_delay_s": teleop.plant_delay_s,
             "slew_rad_s": teleop.slew_rad_s,
             "sesgo": [repr(float(b)) for b in teleop.bias],
+            "montaje": getattr(teleop, "montaje_info", None),
+            "inclinacion_reposo_deg": getattr(teleop, "inclinacion_reposo_deg", None),
             "calibracion": None if cal is None else {"valida": bool(cal.valid),
                                                      "nota": str(cal.note),
                                                      "intentos": list(getattr(

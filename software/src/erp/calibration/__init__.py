@@ -12,12 +12,15 @@ the indirect violations the CI import grep cannot see.
 """
 
 from erp.calibration.fsr import FSR402_SILICONE, FSRModel, fit_fsr_model
+from erp.calibration.mounting import MountingFit, mounting_rotation
 from erp.calibration.rest import calibration_from_samples, rest_bias
 
 __all__ = [
     "FSR402_SILICONE",
     "FSRModel",
+    "MountingFit",
     "calibration_from_samples",
     "fit_fsr_model",
+    "mounting_rotation",
     "rest_bias",
 ]

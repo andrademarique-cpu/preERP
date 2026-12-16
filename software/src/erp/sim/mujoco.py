@@ -109,6 +109,73 @@ def observe_with_jacobian(
     return z, H
 
 
+def _h_gravedad(
+    x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData
+) -> np.ndarray:
+    """`h(x, u)` con `qacc := 0` antes de la etapa de aceleracion. -> (nsensordata,)
+
+    `mj_forward` calcula todo (posicion, velocidad, restricciones); despues se
+    pone `qacc` en cero y se rehacen `mj_rnePostConstraint` (las `cacc` de los
+    cuerpos) y `mj_sensorAcc` (los sensores de aceleracion). Lo que queda en un
+    acelerometro es la gravedad mas los terminos de velocidad (centripeta y
+    Coriolis, de `qvel`); lo que se va es la aceleracion instantanea del
+    balance de fuerzas. Giroscopos y sensores de posicion/velocidad no cambian.
+    """
+    _load(model, data, x, u)
+    mj.mj_forward(model, data)
+    data.qacc[:] = 0.0
+    mj.mj_rnePostConstraint(model, data)
+    mj.mj_sensorAcc(model, data)
+    z: np.ndarray = np.array(data.sensordata, dtype=np.float64)
+    return z
+
+
+def observe_gravedad_with_jacobian(
+    x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData, eps: float = 1e-6
+) -> tuple[np.ndarray, np.ndarray]:
+    """(z, H) con el acelerometro de GRAVEDAD: `qacc := 0` en la prediccion.
+
+    POR QUE EXISTE. Con `observe_with_jacobian` el acelerometro lee el `qacc`
+    instantaneo de `mj_forward`, y en el brazo ese `qacc` es ~100 veces mas
+    sensible a un corrimiento chico del estado que la gravedad a la pose: el
+    servo tiene kp/M ~ 9000 s^-2 y el tendon del paralelogramo (`solref` 0.004)
+    tira de la junta `act`, casi sin masa (M = 1e-4). Medido 2026-12-15 en la
+    sesion `20261215-184753` del brazo real:
+
+    - En la pose verdadera (J2 14.76, J3 -0.08 grados) el valor singular
+      blanqueado mas chico de H, la direccion "J2 y J3 juntas mas las
+      activaciones", es 9.7 contra 62 715 el mayor: un sigma de acelerometro
+      vale ~6 grados de pose.
+    - Arrancado EN la verdad y alimentado con h(verdad) + 0.05 m/s^2 (1 sigma)
+      en `link1_acc` y, el EKF camina a J2 -3.7, J3 -3.2 grados en ~1 s y se
+      queda. Con Q o Huber distintos, casi igual.
+    - En ese estado `mj_forward` da qacc = -11 / +16 rad/s^2, pero dejado
+      correr el modelo se asienta moviendose 0.04 grados: la aceleracion
+      fantasma nunca se vuelve un movimiento que vean los giroscopos.
+
+    Con esta `h` el mismo 1 sigma mueve 0.07 grados, y la sesion rehecha pasa
+    de 3.13 / 3.38 a 2.14 / 1.14 grados RMS en J2 / J3. Lo que se pierde: la
+    aceleracion tangencial REAL durante un movimiento queda sin modelar, y
+    sube el NIS mientras el brazo se mueve.
+
+    H por diferencias finitas CENTRADAS de esta misma `h`. `mjd_transitionFD`
+    no sirve: deriva la `h` con el `qacc` entero. Cuesta 2*nx + 1 evaluaciones,
+    ~280 us contra ~80 us de `observe_with_jacobian` en este modelo.
+    """
+    xa = np.asarray(x, dtype=np.float64)
+    n = state_dim(model)
+    H = np.zeros((model.nsensordata, n))
+    for j in range(n):
+        xp = xa.copy()
+        xp[j] += eps
+        xm = xa.copy()
+        xm[j] -= eps
+        H[:, j] = (_h_gravedad(xp, u, model, data) - _h_gravedad(xm, u, model, data)) / (2 * eps)
+    # La nominal AL FINAL: deja el MjData en x, como `observe_with_jacobian`.
+    z = _h_gravedad(xa, u, model, data)
+    return z, H
+
+
 def linearize(
     model: mj.MjModel,
     data: mj.MjData,

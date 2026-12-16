@@ -161,3 +161,110 @@ def test_a_nonpositive_eps_is_refused(blind) -> None:
 def test_repr_names_the_dimensions(dyn: MujocoDynamics) -> None:
     assert "nx=11" in repr(dyn)
     assert "nz=15" in repr(dyn)
+
+
+# ------------------------------------- the gravity-only accelerometer
+#
+# `acelerometro="gravedad"` predicts an accelerometer from gravity and the
+# velocity terms only (qacc := 0). It exists because the full prediction reads
+# mj_forward's instantaneous qacc, which on this arm is ~100x more sensitive to
+# a tiny state offset than gravity is to the pose: the filter then explains a
+# 1-sigma static residual with a phantom acceleration and settles ~4 degrees
+# off in J2/J3 (session 20261215-184753; see `observe_gravedad_with_jacobian`).
+
+SIG_ACC, SIG_GYRO = 0.05, 0.005
+P0_DIAG = np.array([np.deg2rad(1.0) ** 2] * 4 + [np.deg2rad(5.0) ** 2] * 4
+                   + [np.deg2rad(0.5) ** 2] * 3)
+
+
+def _at_rest(q_deg) -> np.ndarray:
+    """The demo's x_rest: the PLANT warmed under the command, activation = command."""
+    from erp.sim.plant import load_model
+
+    model, data = load_model(resolve_repo_path(XML))
+    q = np.deg2rad(q_deg)
+    return np.r_[warmup_to_rest(model, data, q, 1000), q]
+
+
+@pytest.fixture(scope="module")
+def dyn_g(blind) -> MujocoDynamics:
+    return MujocoDynamics(*blind, acelerometro="gravedad")
+
+
+@pytest.mark.parametrize("q_deg", [(0.0, 0.0, 0.0), (3.0, 14.76, -0.08), (-30.0, 50.0, 20.0)])
+def test_gravity_observe_agrees_with_the_full_one_at_rest(dyn, dyn_g, blind, q_deg) -> None:
+    """At a settled pose qacc ~ 0, so dropping it must change ~nothing."""
+    from erp.sensors.mujoco import rows_of
+
+    model, _ = blind
+    x = _at_rest(q_deg)
+    u = np.zeros(model.nu)
+    z, _ = dyn.observe(x, u)
+    zg, _ = dyn_g.observe(x, u)
+    acc = rows_of(model, "link1_acc", "link2_acc")
+    other = np.setdiff1d(np.arange(model.nsensordata), acc)
+    assert np.max(np.abs(zg[acc] - z[acc])) < 1e-6   # measured <= 2.8e-9 m/s^2
+    assert np.array_equal(zg[other], z[other])   # gyros, framepos, touch: untouched
+
+
+def test_gravity_accelerometer_does_not_see_the_activations(dyn, dyn_g, blind) -> None:
+    """The activation acts only through qacc; with qacc := 0 its column is empty.
+    The full model's is not -- that is the phantom-acceleration channel."""
+    from erp.sensors.mujoco import rows_of
+
+    model, _ = blind
+    x = _at_rest((3.0, 14.76, -0.08))
+    u = np.zeros(model.nu)
+    acc = rows_of(model, "link1_acc", "link2_acc")
+    act = slice(2 * model.nv, 2 * model.nv + model.na)
+    _, H = dyn.observe(x, u)
+    _, Hg = dyn_g.observe(x, u)
+    assert np.max(np.abs(Hg[acc, act])) == 0.0
+    assert np.max(np.abs(H[acc, act])) > 100.0   # m/s^2 per rad: measured 1676
+
+
+def _settle_on(dyn_x: MujocoDynamics, blind, x0: np.ndarray, residual: float) -> np.ndarray:
+    """EKF started AT the truth and fed h(truth) + `residual` on link1_acc y at
+    100 Hz for 4 s. -> final error J1..J3, degrees."""
+    from erp.estimators import EKF
+    from erp.sensors.mujoco import make_R, rows_of
+    from erp.sim.mujoco import make_Q
+
+    model, _ = blind
+    u = np.zeros(model.nu)
+    rows = rows_of(model, "link1_acc", "link2_acc", "link1_gyro", "link2_gyro")
+    ekf = EKF(x0.copy(), np.diag(P0_DIAG), make_Q(model, 12.0, 5e-3, 1e-4),
+              make_R(model, SIG_ACC, SIG_GYRO), dyn_x)
+    z = dyn_x.observe(x0, u)[0]
+    z[rows_of(model, "link1_acc")[1]] += residual
+    for k in range(2000):
+        ekf.predict()
+        if k % 5 == 4:
+            ekf.update(z, rows)
+    return np.asarray(np.rad2deg(ekf.x[:3] - x0[:3]))
+
+
+def test_a_one_sigma_residual_does_not_move_the_gravity_filter(dyn_g, blind) -> None:
+    err = _settle_on(dyn_g, blind, _at_rest((3.07, 14.76, -0.08)), SIG_ACC)
+    assert np.max(np.abs(err[1:])) < 0.3   # measured 0.07 deg
+
+
+def test_the_full_accelerometer_has_a_wrong_fixed_point(dyn, blind) -> None:
+    """The falsification: the SAME 1-sigma residual, with the full prediction,
+    walks J2 and J3 several degrees and leaves them there."""
+    err = _settle_on(dyn, blind, _at_rest((3.07, 14.76, -0.08)), SIG_ACC)
+    assert err[1] < -2.5   # measured -3.54 deg here (-3.73 on the FSR model)
+    assert err[2] < -2.0   # measured -3.02
+
+
+def test_an_unknown_accelerometer_is_refused(blind) -> None:
+    with pytest.raises(ValueError, match="acelerometro"):
+        MujocoDynamics(*blind, acelerometro="gravity")
+
+
+def test_explicit_completo_is_the_default_bit_for_bit(dyn, blind, x_rest) -> None:
+    explicit = MujocoDynamics(*blind, acelerometro="completo")
+    u = np.zeros(explicit.nu)
+    for a, b in zip(explicit.observe(x_rest, u), dyn.observe(x_rest, u), strict=True):
+        assert np.array_equal(a, b)
+    assert "acelerometro=completo" in repr(explicit)

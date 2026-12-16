@@ -1136,6 +1136,96 @@ sesion manejada a mano (toques al piso) en un plan.
 
 ---
 
+## 14d. J2/J3 se corren solos: el acelerometro y el montaje (2026-12-15)
+
+**El sintoma**, en `20261215-184753` (brazo real, IMU real, FSR en las
+escaleras): quieto en J2 14.76 / J3 -0.08 grados segun `get_angles`, el
+estimado se sento 9 s en **10.8 / -3.9**, con NIS ~7, asi que nada avisaba.
+Cuando J1 se movia (24.2 s, 27.3 s) saltaba hacia la verdad y volvia solo al
+mismo lugar. Con el FSR en ON se acercaba, y al soltar volvia a correrse, sin
+ninguna perturbacion. Ademas J1 derivaba de 2 a 5 grados.
+
+**Lo que NO era.** Las IMUs: el ajuste de minimos cuadrados de los
+acelerometros quietos da J2 14.66, J3 -0.03, de acuerdo con el brazo. Tampoco
+Huber ni Q: rehecho sin Huber, o con `SIG_ACT_BLIND`, `SIG_ALPHA` o `SIG_CM`
+cambiados, el estimado cae al mismo punto.
+
+**Lo que era: dos cosas que se potencian.**
+
+1. *El acelerometro del filtro.* `observe_with_jacobian` lee el `qacc`
+   instantaneo de `mj_forward`, y en este brazo ese `qacc` es ~100 veces mas
+   sensible a un corrimiento chico del estado que la gravedad a la pose. El
+   servo tiene kp/M ~ 9000 s^-2, y el tendon del paralelogramo (`solref` 0.004)
+   tira de `act`, que casi no tiene masa (M = 1e-4). El filtro puede explicar
+   cualquier residuo quieto con una aceleracion fantasma que nunca se vuelve
+   movimiento: en el punto trabado `mj_forward` da qacc -11 / +16 rad/s^2, y
+   dejado correr el modelo se asienta moviendose 0.04 grados. En la pose
+   verdadera, el valor singular blanqueado de H en la direccion "J2 y J3
+   juntas + activaciones" es **9.7 contra 62 715** el mayor: un sigma de
+   acelerometro vale ~6 grados.
+   - Sin la sesion: arrancado EN la verdad, con h(verdad) + 0.05 m/s^2 en
+     `link1_acc` y, camina a **J2 -3.7, J3 -3.2** en ~1 s y se queda.
+   - El FSR en ON fija la cupula justo a lo largo de esa direccion. Al soltar,
+     manda de nuevo el punto fijo de las IMUs: es el "vuelve solo".
+2. *El montaje.* IMU_0 esta girada **4.4 grados** respecto del sitio (los 0.73
+   m/s^2 de "sesgo" en home) e IMU_1 **5.9**, casi toda alrededor de su eje de
+   gravedad en home. El sesgo aditivo del reposo lo tapa en home y nada mas:
+   queda 0.15 m/s^2 en `link1_acc` y a J2 = 15 grados, y 0.87 en `link2_acc` z
+   a J2 = 61. Ese residuo es lo que el punto 1 convierte en 4 grados. El lateral
+   de IMU_1, que un modelo plano solo puede leer como J1 girando, es la deriva
+   de J1.
+
+**Los arreglos.**
+- `ACC_MODELO = "gravedad"` (`MujocoDynamics(acelerometro=)`): el acelerometro
+  se predice con gravedad + terminos de velocidad, `qacc := 0`. El mismo 1 sigma
+  mueve ahora **0.07 grados**. `step` no cambia. Cuesta ~280 us por update
+  contra ~80.
+- Rotacion de montaje: `scripts/calibrar_montaje_imu.py <sesiones>` ajusta una
+  `R` por IMU (Wahba, `erp.calibration.mounting`) sobre ventanas quietas de
+  sesiones grabadas. La prueba la hace sobre otras ventanas o sesiones, y
+  escribe `data/processed/imu_montaje.json`. La demo la compone con el mapa de
+  ejes del config, solo con la IMU real, y graba en `meta.json` que matrices
+  uso. Despues del reposo imprime la inclinacion que queda contra la pose LEIDA
+  del brazo (el homing acepta 2 grados de error). Mas de 2 grados quiere decir
+  que las IMUs se movieron y que hay que re-ajustar: el ajuste mismo deja hasta
+  ~1.4. El archivo
+  actual sale de `20261215-184753` + `20261214-205005` (J2 0..67, J3 0..36):
+  link1 4.76 grados, link2 5.96.
+
+**Medido, rehaciendo `20261215-184753`** (error RMS contra `get_angles`,
+J1 / J2 / J3):
+
+| filtro | error (grados) | NIS mediana (media) |
+|---|---|---|
+| la sesion | 2.02 / 3.13 / 3.38 | 12.3 (59) |
+| solo gravedad | 1.11 / 2.14 / 1.14 | 26.5 (39) |
+| solo rotacion | 0.59 / 1.28 / 1.40 | 2.3 |
+| las dos | **0.56 / 0.90 / 0.70** | **11.0 (14.9)** |
+
+`analizar_sesion_real.py --variar acc=completo,gravedad` lo reproduce con la
+herramienta (efector 18.0 -> 6.9 mm). La rotacion no se puede probar asi: las
+`muestras.csv` viejas ya estan decodificadas sin ella.
+
+Fuera de muestra:
+- La rotacion ajustada solo con t < 33 s (J2 <= 15) deja los residuos a J2 = 61
+  de [-0.22, 0.58, 0.34, 0.29, 0.07, -0.87] en [0.15, -0.04, 0.08, 0.12, -0.07,
+  0.03] m/s^2.
+- Aplicada sin tocar a `183744` y `183545` (J3 +-35, nunca en el ajuste), el
+  error baja de 3.4-4.6 a 0.6-1.05 grados RMS.
+- Dejando afuera `20261214-205005` (J3 35), el lateral de `link2_acc` baja de
+  -0.80 a 0.10 m/s^2.
+
+**Lo que queda.**
+- Con la `h` de gravedad, la aceleracion tangencial REAL durante un movimiento
+  queda sin modelar. En las sesiones con J3 +-35 la NIS mediana es ~44, contra
+  12 de objetivo. Ajustar `sig_acc`/Huber con estos rehechos como banco.
+- `link2_acc` x deja 0.3-0.6 m/s^2 a J2 + J3 grandes con o sin rotacion. Parece
+  escala/offset del eje x de IMU_1, que una rotacion no corrige.
+- `20261215-182614` tiene una excursion de 30-40 grados que ninguno de los dos
+  arreglos toca. Es otra falla.
+
+---
+
 ## 15. Referencias
 
 - `docs/adr/0002-notebook-to-package.md` — el plan del que salio todo esto

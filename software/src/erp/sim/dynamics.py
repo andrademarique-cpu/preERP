@@ -17,7 +17,12 @@ import numpy as np
 import numpy.typing as npt
 
 from erp.core.types import Array
-from erp.sim.mujoco import observe_with_jacobian, state_dim, step_with_jacobian
+from erp.sim.mujoco import (
+    observe_gravedad_with_jacobian,
+    observe_with_jacobian,
+    state_dim,
+    step_with_jacobian,
+)
 from erp.sim.plant import distancia_con_jacobiana, geoms_por_clase
 
 MjModel = Any
@@ -45,12 +50,29 @@ class MujocoDynamics:
     model, data:
         Lo que devuelve `erp.sim.plant.blind_variant`.
     eps:
-        Paso de la diferencia finita de `mjd_transitionFD`.
+        Paso de la diferencia finita (`mjd_transitionFD`, o la centrada de
+        `observe_gravedad_with_jacobian`).
+    acelerometro:
+        Que lee un acelerometro en `observe`. "completo" (por defecto, la
+        corrida congelada): gravedad + el `qacc` instantaneo de `mj_forward`.
+        "gravedad": `qacc := 0`, solo gravedad y terminos de velocidad. En el
+        brazo real el `qacc` instantaneo deja al filtro explicar un residuo de
+        1 sigma con una aceleracion fantasma y corre J2/J3 ~4 grados; ver
+        `erp.sim.mujoco.observe_gravedad_with_jacobian`. `step` no cambia.
     """
 
-    def __init__(self, model: MjModel, data: MjData, *, eps: float = 1e-6) -> None:
+    ACELEROMETROS = ("completo", "gravedad")
+
+    def __init__(
+        self, model: MjModel, data: MjData, *, eps: float = 1e-6, acelerometro: str = "completo"
+    ) -> None:
         if eps <= 0.0:
             raise ValueError(f"eps tiene que ser > 0, es {eps}")
+        if acelerometro not in self.ACELEROMETROS:
+            raise ValueError(
+                f"acelerometro debe ser uno de {self.ACELEROMETROS}, no {acelerometro!r}"
+            )
+        self.acelerometro = acelerometro
         self.model = model
         self.data = data
         self.eps = float(eps)
@@ -71,8 +93,10 @@ class MujocoDynamics:
         return np.asarray(x_next, dtype=np.float64), np.asarray(F, dtype=np.float64)
 
     def observe(self, x: npt.ArrayLike, u: npt.ArrayLike) -> tuple[Array, Array]:
-        """`(z, H)` completas, las dos desde una sola carga del `MjData`."""
-        z, H = observe_with_jacobian(
+        """`(z, H)` completas, del mismo punto. Ver `acelerometro`."""
+        obs = (observe_gravedad_with_jacobian if self.acelerometro == "gravedad"
+               else observe_with_jacobian)
+        z, H = obs(
             np.asarray(x, dtype=np.float64),
             np.asarray(u, dtype=np.float64),
             self.model,
@@ -84,7 +108,7 @@ class MujocoDynamics:
     def __repr__(self) -> str:
         return (
             f"MujocoDynamics(nx={self.nx}, nz={self.nz}, nu={self.nu}, "
-            f"dt={self.dt * 1e3:.0f} ms)"
+            f"dt={self.dt * 1e3:.0f} ms, acelerometro={self.acelerometro})"
         )
 
 

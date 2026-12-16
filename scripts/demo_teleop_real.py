@@ -163,6 +163,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import json
 import signal
 import sys
 import threading
@@ -206,6 +207,15 @@ SIG_CM = 1e-4           # rad por paso a lo largo del modo comun
 # filtro no volvio (`20261214-163650`; rehecho: 7.85 -> 2.74 deg RMS). Ver el
 # docstring de `EKF`.
 HUBER_K = 3.0
+# Que lee el acelerometro del filtro (`MujocoDynamics(acelerometro=)`):
+# "gravedad" = sin el qacc instantaneo de `mj_forward`. Con "completo" el filtro
+# se quedaba en un punto fijo equivocado: en `20261215-184753`, quieto en J2
+# 14.76 / J3 -0.08 grados, el estimado se sento en 10.8 / -3.9 con NIS ~7; el
+# contacto del FSR lo acercaba y al soltar volvia solo. Rehecho: J2/J3 RMS 3.13 /
+# 3.38 -> 2.14 / 1.14 grados (con la rotacion de montaje, 0.90 / 0.70). Ver
+# `erp.sim.mujoco.observe_gravedad_with_jacobian`. Las sesiones de antes no lo
+# graban y se rehacen con "completo".
+ACC_MODELO = "gravedad"
 P0_DIAG = np.array(
     [np.deg2rad(1.0) ** 2] * 4 + [np.deg2rad(5.0) ** 2] * 4 + [np.deg2rad(0.5) ** 2] * 3
 )
@@ -301,21 +311,82 @@ BARRIDO_D_MIN_M = 0.03
 # mitad de camino entre dos envios: 25 / 2 = 12.5 Hz por defecto.
 LECTURA_HZ = 12.5
 
+# -- montaje de las IMUs (`scripts/calibrar_montaje_imu.py`) ------------------
+# La rotacion de cada chip respecto del sitio del modelo, ajustada una vez sobre
+# poses quietas de sesiones grabadas. Va COMPUESTA con el mapa de ejes del
+# config, solo con la IMU real. Sin el archivo, identidad y un aviso: el sesgo
+# de reposo se come la inclinacion en home y nada mas, y el estimado se corre
+# con la pose (ver `erp.calibration.mounting`).
+MONTAJE_RELATIVE = Path("data/processed/imu_montaje.json")
+# Inclinacion que el reposo puede dejar DESPUES de la rotacion, contra la pose
+# leida del brazo, grados. Mas que esto: el archivo no describe a estas IMUs (se
+# re-montaron?). 2 y no 1: el ajuste mismo deja hasta 0.24 m/s^2 (~1.4 grados)
+# en link1, y en 20261215-193031 el reposo dio 1.35 / 0.46 con el montaje al dia.
+# Un montaje viejo se ve como 4.8 / 6 grados.
+MONTAJE_AVISO_DEG = 2.0
 
-def decoder_con_fsr(imu: ImuConfig) -> IMUDecoder:
+
+def cargar_montaje(imu_kind: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """-> ({link: R (3, 3)}, lo que va a `meta.json`). Vacio con la IMU simulada.
+
+    `R` lleva un vector del marco del chip (con el mapa de ejes del config ya
+    aplicado) al del sitio: `v_sitio = R @ v`. Vale para acelerometro y giroscopo
+    del mismo chip.
+    """
+    if imu_kind != "real":
+        return {}, None
+    ruta = repo_root() / MONTAJE_RELATIVE
+    if not ruta.is_file():
+        print(f"AVISO: no hay {MONTAJE_RELATIVE.as_posix()}: IMUs sin rotacion de montaje."
+              " El estimado se corre ~4 grados con la pose (scripts/calibrar_montaje_imu.py).")
+        return {}, {"archivo": None}
+    crudo = ruta.read_bytes()
+    datos = json.loads(crudo.decode("utf-8"))
+    R = {link: np.asarray(v["R"], dtype=np.float64) for link, v in datos["links"].items()}
+    for link, M in R.items():
+        if M.shape != (3, 3) or not np.allclose(M @ M.T, np.eye(3), atol=1e-9) \
+                or not np.isclose(np.linalg.det(M), 1.0):
+            raise SystemExit(f"{MONTAJE_RELATIVE.as_posix()}: R de {link} no es una rotacion")
+    info = {"archivo": MONTAJE_RELATIVE.as_posix(),
+            "sha256": hashlib.sha256(crudo).hexdigest(),
+            "R": {link: M.tolist() for link, M in R.items()}}
+    angulos = ", ".join(f"{k} {v['angulo_deg']:.2f} deg" for k, v in datos["links"].items())
+    print(f"montaje de las IMUs: {angulos} ({MONTAJE_RELATIVE.as_posix()})")
+    return R, info
+
+
+def mapas_con_montaje(axis_maps: dict[str, Any], montaje: dict[str, Any]) -> dict[str, Any]:
+    """`axis_maps` del config con la rotacion de montaje de cada link delante."""
+    out = dict(axis_maps)
+    for sensor, M in axis_maps.items():
+        link = sensor.rsplit("_", 1)[0]
+        if link in montaje:
+            out[sensor] = montaje[link] @ np.asarray(M, dtype=np.float64)
+    return out
+
+
+def decoder_con_fsr(imu: ImuConfig, montaje: dict[str, Any] | None = None) -> IMUDecoder:
     """El decodificador del config MAS la fila del FSR, al final.
 
     `fsr_force` es el nombre del `<touch>` en el modelo con adaptador, asi que
     `rows_of(modelo, *layout)` da las 12 filas de las IMUs y despues la 15, en
     el mismo orden que `z`. El mapa de ejes de la fila es la identidad (un solo
     canal). Las IMUs quedan igual que en `build_decoder`: mismas claves, mismo
-    cableado, mismas matrices -- el config sigue siendo la definicion.
+    cableado, mismas matrices -- el config sigue siendo la definicion --, con la
+    rotacion de `montaje` (`cargar_montaje`) delante si la hay.
     """
     return IMUDecoder(
         (*imu.keys, FSR_KEY),
         {**imu.layout, "fsr_force": (FSR_KEY,)},
-        {**imu.axis_maps, "fsr_force": np.eye(1)},
+        {**mapas_con_montaje(dict(imu.axis_maps), montaje or {}), "fsr_force": np.eye(1)},
     )
+
+
+def decoder_imu(imu: ImuConfig, montaje: dict[str, Any] | None = None) -> IMUDecoder:
+    """`build_decoder` con la rotacion de `montaje` delante (sin FSR)."""
+    if not montaje:
+        return build_decoder(imu)
+    return IMUDecoder(imu.keys, imu.layout, mapas_con_montaje(dict(imu.axis_maps), montaje))
 
 
 class _FnClock:
@@ -405,6 +476,7 @@ def construir_filtro(
     desplazar_mapa_m: float = 0.0,
     horizonte_s: float | None = None,
     huber: float | None = HUBER_K,
+    acelerometro: str = ACC_MODELO,
 ) -> Filtro:
     """Modelos, filas, `R`, reposo y el EKF (o `EKFFSR`) de una sesion.
 
@@ -432,6 +504,10 @@ def construir_filtro(
 
     `huber`: `EKF.huber` (None = el update sin robustecer). El rehecho pasa el
     de la sesion: las de antes del 2026-12-14 no lo tienen y se rehacen sin el.
+
+    `acelerometro`: `MujocoDynamics(acelerometro=)`, "gravedad" o "completo"
+    (ver `ACC_MODELO`). El rehecho pasa el de la sesion; las de antes del
+    2026-12-15 no lo graban y eran "completo".
     """
     if prop not in PROPS:
         raise ValueError(f"prop debe ser uno de {PROPS}, no {prop!r}")
@@ -491,10 +567,13 @@ def construir_filtro(
     # tambien a `data` en ese equilibrio: la planta arranca ahi.
     q0 = np.zeros(3)
     x_rest = np.r_[warmup_to_rest(model, data, q0), q0]
-    h_rest = h_dyn(x_rest, np.zeros(model_b.nu), model_b, data_b)[imu_rows]
-
     Q = make_Q(model_b, SIG_ALPHA, SIG_ACT_BLIND, SIG_CM)
-    dyn = MujocoDynamics(model_b, data_b)
+    dyn = MujocoDynamics(model_b, data_b, acelerometro=acelerometro)
+    # El reposo esperado con la MISMA h del filtro: el sesgo se mide contra lo
+    # que el filtro va a predecir. Con "completo" es exactamente `h_dyn`.
+    h_rest = (h_dyn(x_rest, np.zeros(model_b.nu), model_b, data_b)
+              if acelerometro == "completo"
+              else dyn.observe(x_rest, np.zeros(model_b.nu))[0])[imu_rows]
     # El MAPA de solidos: el XML del prop, cargado aparte con su MjData. La
     # dinamica del filtro sigue sin contacto; el contacto entra solo como
     # medicion ON/OFF. `umbral_n` es el umbral EN LAS UNIDADES DE LA FILA:
@@ -780,7 +859,11 @@ class TeleopReal:
         # Sesgo en CERO: se resta aparte. Con el FSR real el decodificador lee
         # tambien `FSR.v_mv`; en el ensayo la fila sale de la planta, pero se
         # usa el mismo para que el CSV de la sesion tenga sus nombres.
-        self.decoder = decoder_con_fsr(cfg.imu) if fsr else build_decoder(cfg.imu)
+        # El montaje solo con la IMU real: la simulada sale de la planta, ya en
+        # el marco del sitio.
+        self.montaje, self.montaje_info = cargar_montaje(imu)
+        self.decoder = (decoder_con_fsr(cfg.imu, self.montaje) if fsr
+                        else decoder_imu(cfg.imu, self.montaje))
         # Modelos, filas, R, reposo y filtro: `construir_filtro`, la MISMA
         # funcion con que `analizar_sesion_real.py` rehace la sesion.
         f = construir_filtro(cfg, prop=prop, fsr=fsr, imu_kind=imu,
@@ -966,6 +1049,7 @@ class TeleopReal:
                   f" ({nota.split(': ', 1)[-1].split(' (')[0]}); se reintenta")
         self.cal = cal
         self.bias = np.asarray(cal.bias, dtype=np.float64)
+        self.inclinacion_reposo_deg = self._inclinacion_reposo(Z[:, :n_imu])
         if self.fila_fsr is not None:
             self.bias = np.r_[self.bias, self._fsr_rest(Z[:, n_imu])]
 
@@ -985,6 +1069,44 @@ class TeleopReal:
         self._next_send = self.t0
         self._t_last_sent = self.t0
         self._t_estado = self.t0
+
+    def _inclinacion_reposo(self, Z: Any) -> dict[str, float]:
+        """Angulo entre la gravedad leida en el reposo y la del modelo, por link, grados.
+
+        Es lo que el sesgo aditivo va a tapar: bien solo en home, y cada vez peor
+        con la pose. Con la rotacion de montaje al dia queda < `MONTAJE_AVISO_DEG`
+        (en `20261215-184753`, sin rotacion: 4.3 grados en IMU_0). Con la IMU
+        simulada es ~0 y no se imprime.
+        """
+        # Contra la pose LEIDA del brazo, no contra [0, 0, 0]: el homing acepta
+        # hasta `HOME_TOL_DEG` de error, y en 20261215-193031 quedo J2 en -1.4
+        # grados. Medido contra el home del modelo, eso solo ya daba 0.83 / 1.63
+        # grados y disparaba el aviso con el montaje al dia.
+        esperado = self.h_rest
+        if self.lectura_home is not None:
+            q = JMAP.to_model_rad(self.lectura_home)
+            nv = int(self.model_b.nv)
+            x = np.zeros(self.nx)
+            x[:nv] = qpos_de_juntas(q, self.c_tendon)[0]
+            x[2 * nv:] = q[0]
+            esperado = self.ekf.dyn.observe(x, np.zeros(self.model_b.nu))[0][self.imu_rows]
+        out: dict[str, float] = {}
+        zm = np.mean(np.asarray(Z, dtype=np.float64), axis=0)
+        for link in LINKS:
+            i = self.decoder.indices_of([f"{link}_acc"])
+            a, e = zm[i], esperado[i]
+            c = float(a @ e / (np.linalg.norm(a) * np.linalg.norm(e)))
+            out[link] = float(np.rad2deg(np.arccos(np.clip(c, -1.0, 1.0))))
+        if self.imu_kind == "real":
+            txt = ", ".join(f"{k} {v:.2f}" for k, v in out.items())
+            donde = "la pose leida del brazo" if self.lectura_home is not None else "home"
+            print(f"inclinacion de las IMUs en reposo, despues del montaje y contra {donde}:"
+                  f" {txt} grados")
+            if max(out.values()) > MONTAJE_AVISO_DEG:
+                print(f"AVISO: mas de {MONTAJE_AVISO_DEG:g} grados. Si las IMUs se movieron,"
+                      " re-ajustar con scripts/calibrar_montaje_imu.py: el sesgo de reposo"
+                      " lo tapa en home y el estimado se corre con la pose.")
+        return out
 
     def _fsr_rest(self, v: Any) -> float:
         """Nivel de reposo del FSR (mediana de la ventana), en `unidad_fsr`.
@@ -1646,7 +1768,7 @@ def constantes() -> dict[str, Any]:
     """Las constantes de este modulo que definen la sesion, para `meta.json`."""
     return {
         "SIG_ALPHA": SIG_ALPHA, "SIG_ACT_BLIND": SIG_ACT_BLIND, "SIG_CM": SIG_CM,
-        "HUBER_K": HUBER_K,
+        "HUBER_K": HUBER_K, "ACC_MODELO": ACC_MODELO,
         "P0_DIAG": [float(v) for v in P0_DIAG], "REST_GYRO_MAX": REST_GYRO_MAX,
         "STREAM_RATE_HZ": STREAM_RATE_HZ, "STREAM_SPEED": STREAM_SPEED,
         "HOMING_SPEED": HOMING_SPEED, "SETTLE_S": SETTLE_S, "REST_WINDOW_S": REST_WINDOW_S,

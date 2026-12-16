@@ -5,6 +5,31 @@
     python scripts/planear_escaleras.py --ver --ritmo 0.3   # en camara lenta
     python scripts/planear_escaleras.py --ver --cerca       # camara pegada a la goma
     python scripts/planear_escaleras.py --sin-evitar  # falsacion: sin subir, DEBE fallar
+    python scripts/planear_escaleras.py --angulos-medidos   # metas = angulos medidos (lo de antes)
+
+METAS DESDE EL XML (por defecto desde 2026-12-15; `--angulos-medidos` vuelve a lo
+anterior). En vez de los angulos medidos, la meta de
+cada peldano es la punta (sitio `efector`) en el CENTRO DEL TECHO de su bloque de
+`prop_escaleras_reales.xml`, `--apriete` mm adentro, resuelta por cinematica
+inversa en el modelo (`apuntar`). Asi se afina a mano: mover el `pos` (x, y) de un
+bloque mueve donde apoya el brazo real, y cambiar su alto (z y size, los dos =
+alto / 2) lo sube o lo baja. El XML deja de ser "donde esta el banco" y pasa a ser
+"adonde apuntar": absorbe tambien el error de la cinematica del modelo.
+  - `--apriete` 0 por defecto: CONTACTO GEOMETRICO, la punta justo en el techo,
+    sin apretar. Primero se afina el XML con eso hasta que la cupula real apenas
+    toque cada peldano; despues se aprieta con `--apriete` (mm, < 8). Referencia:
+    con las alturas de regla, las tomas a mano del 2026-12-15 dejan la punta del
+    modelo 0.5 a 3.1 mm bajo el techo (mediana 2.0; el adaptador del modelo es mas
+    largo que el real), asi que con el XML de regla y apriete 0 la cupula real
+    queda ~2 mm por encima del techo real.
+  - El desajuste entre el banco real y el modelo 3D se corrige A MANO en el XML;
+    el script no lo juzga. Si hay un CSV medido, la tabla muestra cada meta contra
+    la punta de la toma a mano, solo como referencia, y AVISA (sin rechazar) si una
+    meta queda mas de `AVISO_BAJO_MM` (5) por debajo: con servos en posicion,
+    bajar de mas empuja la cupula contra el bloque real. `--max-bajo <mm>` vuelve
+    eso un rechazo, para quien quiera la red.
+  - Correr `calibrar_escaleras.py` con el brazo reescribe el (x, y) de los bloques
+    medidos: pisa lo afinado a mano. Las alturas se conservan.
 
 QUE HACE. Recorre home -> A1 -> A2 -> A3 -> B1 -> B2 -> B3 -> home, apoyando la
 punta en cada peldano. Los peldanos son los ANGULOS MEDIDOS a mano con la punta
@@ -92,6 +117,7 @@ RATE_PLAN_HZ = 25.0        # el CSV guardado: la tasa a la que se le manda al br
 T_MIN_S = 0.4              # ningun tramo entre nudos dura menos que esto
 HOLGURA_XY_M = 0.012       # los peldanos medidos caen a 3-10 mm del centro del bloque
 TOL_APOYO_M = 0.008        # la cupula del modelo entra hasta 6.2 mm (punta larga)
+AVISO_BAJO_MM = 5.0        # meta mas abajo que la toma a mano: avisar (no rechaza)
 DIST_MAX_M = 0.05          # mj_geomDistance no busca mas lejos que esto
 VERDE = np.array([0.1, 0.8, 0.2, 0.8], dtype=np.float32)
 ROJO = np.array([0.95, 0.1, 0.1, 1.0], dtype=np.float32)
@@ -130,6 +156,86 @@ class Escena:
         g = self.bloques[bloque]
         pos, size = self.model.geom_pos[g], self.model.geom_size[g]
         return np.array(pos[:2], dtype=np.float64), float(pos[2] + size[2])
+
+
+def apuntar(esc: Escena, punto: np.ndarray, semilla: np.ndarray) -> np.ndarray:
+    """(3,) radianes del modelo (J1-J3) que ponen la punta en `punto` (m, marco mundo).
+
+    Gauss-Newton sobre las tres juntas con jacobiano por diferencias finitas, como
+    `encima` pero con J1 libre: tres incognitas, tres ecuaciones. Pasos recortados
+    a 0.2 rad para no saltar de rama lejos de la semilla.
+    """
+    x = np.array(semilla, dtype=np.float64)
+    for _ in range(50):
+        p = esc.punta(x)
+        f = p - punto
+        if np.max(np.abs(f)) < 1e-6:
+            return x
+        jac = np.zeros((3, 3))
+        for k in range(3):
+            dx = x.copy()
+            dx[k] += 1e-6
+            jac[:, k] = (esc.punta(dx) - p) / 1e-6
+        x -= np.clip(np.linalg.solve(jac, f), -0.2, 0.2)
+    raise RuntimeError(f"no se alcanza la punta en {np.round(punto * 1000, 1)} mm")
+
+
+def metas_desde_xml(esc: Escena, medidas: dict[str, np.ndarray], apriete_m: float,
+                    max_bajo_m: float | None) -> dict[str, np.ndarray]:
+    """{peldano: (3,) rad} con la punta en el centro del techo de su bloque, `apriete_m` adentro.
+
+    `medidas` (las tomas a mano, puede estar vacio) siembran la cinematica inversa y
+    son la referencia de la tabla. Una meta mas de `AVISO_BAJO_MM` por debajo de su
+    toma se avisa; mas de `max_bajo_m` (si no es None) se rechaza.
+    """
+    p0 = esc.punta(np.zeros(3))
+    out: dict[str, np.ndarray] = {}
+    problemas: list[str] = []
+    print(f"\nmetas desde el XML: punta en el centro de cada techo, {apriete_m * 1000:.1f} mm"
+          " adentro\n")
+    print(f"{'peldano':<8}{'x cm':>8}{'y cm':>8}{'z cm':>8}   vs toma a mano: "
+          f"{'dx mm':>6}{'dy mm':>7}{'dz mm':>7}{'dJ1':>7}{'dJ2':>6}{'dJ3':>6} grados")
+    for p in ORDEN:
+        c, techo = esc.techo(p)
+        punto = np.array([c[0], c[1], techo - apriete_m])
+        medida = medidas.get(p)
+        if medida is not None:
+            semillas = [medida]
+        else:
+            az = np.arctan2(c[1], c[0]) - np.arctan2(p0[1], p0[0])
+            semillas = [np.array([az, 0.3, 0.0]), np.array([-az, 0.3, 0.0])]
+        q = None
+        for s in semillas:
+            try:
+                q = apuntar(esc, punto, s)
+                break
+            except (RuntimeError, np.linalg.LinAlgError):
+                continue
+        if q is None:
+            problemas.append(f"{p}: el centro de su techo no es alcanzable")
+            continue
+        out[p] = q
+        fila = f"{p:<8}{punto[0] * 100:8.2f}{punto[1] * 100:8.2f}{punto[2] * 100:8.2f}   "
+        if medida is None:
+            print(fila + "  (sin toma a mano)")
+            continue
+        d = (punto - esc.punta(medida)) * 1000.0
+        dq = np.rad2deg(q - medida)
+        print(fila + f"{'':16}{d[0]:+6.1f}{d[1]:+7.1f}{d[2]:+7.1f}"
+              f"{dq[0]:+7.1f}{dq[1]:+6.1f}{dq[2]:+6.1f}")
+        if max_bajo_m is not None and d[2] < -max_bajo_m * 1000.0:
+            problemas.append(f"{p}: la meta queda {-d[2]:.1f} mm por debajo de la toma a"
+                             f" mano (--max-bajo {max_bajo_m * 1000:g})")
+        elif d[2] < -AVISO_BAJO_MM:
+            print(f"  AVISO {p}: {-d[2]:.1f} mm por debajo de la toma a mano; si la cupula"
+                  " real ya tocaba ahi, va a empujar el bloque")
+    if problemas:
+        for pr in problemas:
+            print(f"META RECHAZADA: {pr}")
+        raise SystemExit("PLAN RECHAZADO por las metas. No se guarda.")
+    if not medidas:
+        print("(sin CSV medido: no hay toma a mano con que comparar)")
+    return out
 
 
 def encima(esc: Escena, q: np.ndarray, z_obj: float) -> np.ndarray:
@@ -438,20 +544,39 @@ def main() -> int:
     ap.add_argument("--sin-evitar", action="store_true",
                     help="falsacion: ir directo de peldano a peldano, sin subir. Debe fallar")
     ap.add_argument("--no-guardar", action="store_true", help="no escribir el CSV del plan")
+    ap.add_argument("--angulos-medidos", action="store_true",
+                    help="metas = angulos medidos del CSV, no el centro del techo de cada bloque")
+    ap.add_argument("--apriete", type=float, default=0.0,
+                    help="metas del XML: cuanto entra la punta bajo el techo, mm")
+    ap.add_argument("--max-bajo", type=float, default=None,
+                    help="rechazar (no solo avisar) metas mas de esto bajo la toma a mano, mm")
     args = ap.parse_args()
+    desde_xml = not args.angulos_medidos
+    if not 0.0 <= args.apriete < TOL_APOYO_M * 1000.0:
+        raise SystemExit(f"--apriete entre 0 y {TOL_APOYO_M * 1000:g} mm")
 
     esc = Escena.cargar(XML_FSR_ESCALERAS)
     jmap = jmap_with_envelope(real_arm=False)
     csv = args.csv or ultimo_csv()
-    if csv is None:
+    if csv is None and not desde_xml:
         raise SystemExit("no hay data/raw/stair_poses_promedio*.csv: medir los peldanos primero")
-    filas = np.genfromtxt(csv, delimiter=",", names=True, dtype=None, encoding="utf-8")
-    metas = {f"{r['escalera']}{r['peldano']}": jmap.to_model_rad([[r["j1"], r["j2"], r["j3"]]])[0]
-             for r in np.atleast_1d(filas)}
+    metas: dict[str, np.ndarray] = {}
+    if csv is not None:
+        filas = np.genfromtxt(csv, delimiter=",", names=True, dtype=None, encoding="utf-8")
+        metas = {f"{r['escalera']}{r['peldano']}":
+                 jmap.to_model_rad([[r["j1"], r["j2"], r["j3"]]])[0]
+                 for r in np.atleast_1d(filas)}
     falta = [p for p in ORDEN if p not in metas]
-    if falta:
+    if desde_xml:
+        print(f"metas de los bloques de {XML_FSR_ESCALERAS.name}; red: "
+              f"{csv.name if csv is not None else 'ninguna'}")
+        metas = metas_desde_xml(esc, {p: q for p, q in metas.items() if p in ORDEN},
+                                args.apriete / 1000.0,
+                                None if args.max_bajo is None else args.max_bajo / 1000.0)
+    elif falta:
         raise SystemExit(f"{csv.name} no tiene los peldanos {falta}")
-    print(f"peldanos de {csv.name}; modelo {XML_FSR_ESCALERAS.name}")
+    else:
+        print(f"peldanos de {csv.name}; modelo {XML_FSR_ESCALERAS.name}")
 
     paradas = [("home", np.zeros(3)), *[(p, metas[p]) for p in ORDEN], ("home", np.zeros(3))]
     tramos = [planear_tramo(esc, jmap, a, qa, b, qb, args)

@@ -26,7 +26,7 @@ from types import ModuleType
 import numpy as np
 import pytest
 
-from erp.calibration import calibration_from_samples, rest_bias
+from erp.calibration import calibration_from_samples, mounting_rotation, rest_bias
 from erp.core.types import Measurement
 from erp.estimators import EKF
 from erp.fusion import FilterRunner
@@ -329,3 +329,65 @@ def _recorded_calibration(pipeline: ModuleType):
         rest_s=pipeline.REST_S, max_gyro_norm=pipeline.REST_GYRO_MAX,
     )
     return cal, R_nominal, h_rest
+
+
+# ------------------------------------------- mounting rotation (Wahba)
+#
+# A tilted IMU is a rotation, not an additive offset: a rest bias taken at home
+# cancels it there and nowhere else. On the arm (2026-12-15) IMU_0's 0.73 m/s^2
+# home "bias" was a 4.4 deg tilt and left 0.87 m/s^2 at J2 = 61 deg.
+
+G = 9.81
+
+
+def _rot(axis: str, deg: float) -> np.ndarray:
+    a = np.deg2rad(deg)
+    c, s = np.cos(a), np.sin(a)
+    if axis == "x":
+        return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    if axis == "y":
+        return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def _gravity_in_link(pitch_deg: float) -> np.ndarray:
+    """Gravity in a link frame pitched about z: along +y at 0 deg (like link1_acc)."""
+    return _rot("z", -pitch_deg) @ np.array([0.0, G, 0.0])
+
+
+def test_mounting_rotation_recovers_a_known_rotation() -> None:
+    R_true = _rot("z", 4.3) @ _rot("y", 5.5) @ _rot("x", -1.2)
+    expected = np.array([_gravity_in_link(p) for p in (0.0, 15.0, 40.0, 70.0)])
+    measured = expected @ R_true          # = R_true^T e, row-wise
+    fit = mounting_rotation(measured, expected)
+    assert np.allclose(fit.R, R_true, atol=1e-12)
+    assert np.max(fit.residuals) < 1e-12
+    assert np.linalg.det(fit.R) == pytest.approx(1.0)
+
+
+def test_one_pose_is_refused_not_guessed() -> None:
+    """At a single pitch the rotation about gravity is invisible: refuse."""
+    e = _gravity_in_link(0.0)
+    with pytest.raises(ValueError, match="not determined"):
+        mounting_rotation(np.array([e, e * 1.001]), np.array([e, e]))
+
+
+def test_mounting_rotation_rejects_bad_shapes() -> None:
+    with pytest.raises(ValueError, match=r"\(n, 3\)"):
+        mounting_rotation(np.zeros((3, 2)), np.zeros((3, 2)))
+    with pytest.raises(ValueError, match="at least 2"):
+        mounting_rotation(np.ones((1, 3)), np.ones((1, 3)))
+
+
+def test_an_additive_home_bias_does_not_survive_the_pose_but_the_rotation_does() -> None:
+    """The falsification: same tilted IMU, two calibrations, read at 60 deg."""
+    R_true = _rot("z", 4.3)
+    read = lambda p: R_true.T @ _gravity_in_link(p)  # noqa: E731 -- what the chip reports
+    bias = read(0.0) - _gravity_in_link(0.0)         # what a rest window at home removes
+    additive = read(60.0) - bias - _gravity_in_link(60.0)
+    fit = mounting_rotation(np.array([read(0.0), read(15.0)]),
+                            np.array([_gravity_in_link(0.0), _gravity_in_link(15.0)]))
+    rotated = fit.R @ read(60.0) - _gravity_in_link(60.0)
+    assert np.linalg.norm(additive) > 0.4       # measured 0.74 m/s^2
+    assert np.linalg.norm(rotated) < 1e-9
+    assert fit.angle_deg == pytest.approx(4.3)

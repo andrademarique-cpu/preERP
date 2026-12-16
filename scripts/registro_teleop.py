@@ -61,15 +61,22 @@ SUBDIR = Path("data") / "sessions" / "teleop-sim"
 
 def _git(raiz: Path) -> dict[str, Any]:
     """Commit, archivos sucios y sha256 de `git diff HEAD`. Vacio si no hay git."""
-    def correr(*a: str) -> str:
+    # BYTES, no `text=True`: en Windows eso decodifica con cp1252, y un diff con
+    # UTF-8 (un "⁻" lleva el byte 0x81) mataba el hilo lector con
+    # UnicodeDecodeError y `stdout` volvia None (sesion 20261215-193031, que se
+    # cayo al arrancar). El sha se toma de los bytes crudos del diff.
+    def correr(*a: str) -> bytes:
         return subprocess.run(["git", *a], cwd=raiz, capture_output=True,
-                              text=True, check=True, timeout=10).stdout
+                              check=True, timeout=10).stdout
+
+    def texto(*a: str) -> str:
+        return correr(*a).decode("utf-8", errors="replace")
     try:
-        sucios = [ln[3:] for ln in correr("status", "--porcelain").splitlines() if ln]
+        sucios = [ln[3:] for ln in texto("status", "--porcelain").splitlines() if ln]
         return {
-            "commit": correr("rev-parse", "HEAD").strip(),
+            "commit": texto("rev-parse", "HEAD").strip(),
             "sucios": sucios,
-            "diff_sha256": hashlib.sha256(correr("diff", "HEAD").encode()).hexdigest(),
+            "diff_sha256": hashlib.sha256(correr("diff", "HEAD")).hexdigest(),
         }
     except (OSError, subprocess.SubprocessError) as e:
         return {"error": repr(e)}

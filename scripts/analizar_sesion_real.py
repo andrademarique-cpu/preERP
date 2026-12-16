@@ -3,6 +3,7 @@
     python scripts/analizar_sesion_real.py data/sessions/<fecha>
     python scripts/analizar_sesion_real.py data/sessions/A data/sessions/B   # tabla conjunta
     python scripts/analizar_sesion_real.py <dir> --variar umbral=30,50,100 mapa_mm=-6,-3
+    python scripts/analizar_sesion_real.py <dir> --variar acc=completo,gravedad
     python scripts/analizar_sesion_real.py <dir> --exportar-trayectoria piso.csv
 
 LEE la carpeta de una sesion de `demo_teleop_real.py` grabada con
@@ -23,7 +24,9 @@ anteriores al 2026-12-14 no tienen registro y no se pueden analizar.
      con_fsr   la de la sesion, si la sesion tenia el FSR.
      variantes `--variar clave=v1,v2`, una clave por vez sobre `con_fsr`:
                `umbral` (en la unidad de la fila), `pen_on` (m) y `mapa_mm`
-               (sube o baja todos los solidos del mapa, mm).
+               (sube o baja todos los solidos del mapa, mm). Tambien, sin
+               FSR, `huber` y `acc` (`acc=completo,gravedad`: el acelerometro
+               del filtro, ver `demo_teleop_real.ACC_MODELO`).
 
    Las dos corren sobre los MISMOS datos: la diferencia es el FSR y nada mas.
    Dos sesiones en vivo diferirian tambien en el ruido y en el tiempo.
@@ -104,6 +107,9 @@ class Config:
     # Huber del update (`EKF.huber`). "sesion" = el que grabo la sesion (None en
     # las anteriores al 2026-12-14); 0 en `--variar huber=0` = sin Huber.
     huber: float | str | None = "sesion"
+    # Acelerometro del filtro (`MujocoDynamics(acelerometro=)`). "sesion" = el que
+    # grabo la sesion ("completo" en las anteriores al 2026-12-15).
+    acc: str = "sesion"
 
 
 @dataclass
@@ -130,7 +136,8 @@ def rehacer(meta: dict[str, Any], tablas: dict[str, Any], c: Config) -> Rehecho:
                             pen_on=c.pen_on, desplazar_mapa_m=c.mapa_m,
                             horizonte_s=float(meta["horizonte_s"]),
                             huber=((meta.get("constantes") or {}).get("HUBER_K")
-                                   if c.huber == "sesion" else c.huber))
+                                   if c.huber == "sesion" else c.huber),
+                            acelerometro=(acc_de_sesion(meta) if c.acc == "sesion" else c.acc))
     ticks, mu = tablas["ticks"], tablas["muestras"]
     t0 = float(meta["t0"])
     if not np.isclose(f.horizon, meta["horizonte_s"]):
@@ -177,6 +184,11 @@ def rehacer(meta: dict[str, Any], tablas: dict[str, Any], c: Config) -> Rehecho:
     return Rehecho(config=c, t_x=t_x, x=x, Pqq=Pqq, d_est=d_est, t_nis=np.array(t_nis),
                    nis=np.array(nis), contactos=contactos, descartadas=runner.discarded,
                    geo=f.geo)
+
+
+def acc_de_sesion(meta: dict[str, Any]) -> str:
+    """El acelerometro con que corrio la sesion: "completo" si no lo grabo."""
+    return str((meta.get("constantes") or {}).get("ACC_MODELO", "completo"))
 
 
 def compuerta(meta: dict[str, Any], tablas: dict[str, Any], r: Rehecho) -> float:
@@ -572,12 +584,19 @@ def configuraciones(meta: dict[str, Any], variar: list[str]) -> list[Config]:
         print("la sesion no tenia el FSR (--sin-fsr): no hay con_fsr que comparar")
     for v in variar:
         clave, _, vals = v.partition("=")
-        if not meta["fsr"] and clave != "huber":
-            raise SystemExit("--variar necesita una sesion con FSR (salvo huber)")
+        if not meta["fsr"] and clave not in ("huber", "acc"):
+            raise SystemExit("--variar necesita una sesion con FSR (salvo huber y acc)")
         for s in vals.split(","):
-            val = float(s)
             c = Config(f"{clave}={s}", fsr=bool(meta["fsr"]), umbral=vivo.umbral,
                        pen_on=vivo.pen_on)
+            if clave == "acc":
+                if s not in dr.MujocoDynamics.ACELEROMETROS:
+                    raise SystemExit(f"--variar acc: {s!r}; hay"
+                                     f" {', '.join(dr.MujocoDynamics.ACELEROMETROS)}")
+                c.acc = s
+                out.append(c)
+                continue
+            val = float(s)
             if clave == "huber":
                 c.huber = val if val > 0.0 else None
             elif clave == "umbral":
@@ -588,7 +607,7 @@ def configuraciones(meta: dict[str, Any], variar: list[str]) -> list[Config]:
                 c.mapa_m = val * 1e-3
             else:
                 raise SystemExit(f"--variar: clave {clave!r}; hay umbral, pen_on, mapa_mm,"
-                                 " huber")
+                                 " huber, acc")
             out.append(c)
     return out
 
