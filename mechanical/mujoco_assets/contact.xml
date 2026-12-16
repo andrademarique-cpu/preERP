@@ -1,0 +1,14 @@
+<!-- Tool contact class, included in the top-level <default> of both arm XMLs and
+     set on `ee_collider`, `fsr_cyl` and `fsr_tip`. With priority="1" the tool's
+     parameters win every contact, so solids stay passive.
+
+     Chosen by scripts/sweep_contact.py and checked through the filter. Stability
+     edge: k*dt^2 + 2*b*dt < ~4 (damping, not stiffness, sets it); this setting
+     is at 2.77. Stiffer settings held the dome closer but broke the filter
+     whenever its model has solids. A timestep change invalidates it: re-run the
+     sweep first. -->
+<mujocoinclude>
+    <default class="tool">
+        <geom priority="1" solref="-1.5e5 -542" solimp="0.95 0.99 0.001 0.5 2" />
+    </default>
+</mujocoinclude>

@@ -1,0 +1,6 @@
+<!-- The arm plus the two REAL bench staircases (measured). PLANT model; see
+     MyPalletizer260_box.xml and ../prop_real_stairs.xml. -->
+<mujoco model="palletizer_stairs">
+  <include file="MyPalletizer260.xml"/>
+  <include file="../prop_real_stairs.xml"/>
+</mujoco>

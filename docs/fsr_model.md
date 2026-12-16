@@ -1,7 +1,7 @@
 # The simulated FSR under the silicone dome
 
 Code: `software/src/erp/calibration/fsr.py` (`FSRModel`, `fit_fsr_model`,
-`FSR402_SILICONE`). Fit and rig check: `scripts/ajustar_fsr.py`. Tests:
+`FSR402_SILICONE`). Fit and rig check: `scripts/fit_fsr.py`. Tests:
 `software/tests/test_fsr_model.py`. Written 2026-12-09, machine A, `erp` env.
 
 ## Why it exists
@@ -28,7 +28,7 @@ golden fixture are untouched.
 | **p** | geometric penetration of the dome into the solid (m) | MuJoCo's geometric contact, `contact.dist = 0` |
 | **δ** | indentation past h1 (m), `δ = p − contact_origin_m` | h1, where the bench load cell first passed 0.1 N |
 
-- On `Silicone_fsr.xml`, p = `R_esfera − z_centro` (`pos_centro` sensor), which
+- On `Silicone_fsr.xml`, p = `R_sphere − z_center` (`center_pos` sensor), which
   equals `−contact.dist`.
 - p is also **the bench's stage travel z**: the sphere model was fitted with its
   contact at z = 0. The replay gives `max |p − z| = 6.9e-18 m`, and
@@ -59,7 +59,7 @@ model jumps to 2.3 N.
 
 | Constant | Value | Where it comes from |
 |---|---|---|
-| `contact_origin_m` | 0.519 mm | **chosen**: mean h1 over the 50 cycles of `h1-h2-celda1kg.csv` |
+| `contact_origin_m` | 0.519 mm | **chosen**: mean h1 over the 50 cycles of `h1-h2-cell1kg.csv` |
 | `dead_zone_m` | 0.553 mm | **chosen**: mean h2 − h1 (h2 = FSR passes 100 mV) |
 | `jump_force_n` | 2.3 N | **chosen**: mean load-cell force at h2 (2.323 N) |
 | `gain_n` | 4.755 N/mm^n | **fitted** |
@@ -69,8 +69,8 @@ model jumps to 2.3 N.
 
 - **Threshold.** The FSR fires at p = 0.519 + 0.553 = **1.072 mm** of geometric
   penetration. That is the mean h2, i.e. where the bench FSR crossed 100 mV.
-- **Fitting data.** Everything was fitted on the loading branch (fase 1) of the
-  **odd** cycles of `ensayo-fsr-20261109-1931_celda1kg.csv`. δ is z − h1 with
+- **Fitting data.** Everything was fitted on the loading branch (phase 1) of the
+  **odd** cycles of `fsr-bench-20261109-1931_cell1kg.csv`. δ is z − h1 with
   each cycle's own h1, and the force base is the median force at z < 0 in that
   cycle's loading.
 
@@ -108,8 +108,8 @@ How to read the table:
 ## How to refit
 
 ```bash
-python scripts/ajustar_fsr.py              # fit, rig check, falsifications, paste-ready constant
-python scripts/ajustar_fsr.py --graficar   # + F(δ), V(F), and one cycle in time
+python scripts/fit_fsr.py              # fit, rig check, falsifications, paste-ready constant
+python scripts/fit_fsr.py --plot   # + F(δ), V(F), and one cycle in time
 ```
 
 The script edits nothing. It prints a `FSR402_SILICONE = FSRModel(...)` block
@@ -126,9 +126,9 @@ the data agree.
 
 | Knob | Script flag | What it moves |
 |---|---|---|
-| `contact_origin_m` | `--origen` (mm) | Where δ starts. It shifts the whole curve along p without changing its shape. |
-| `dead_zone_m` | `--zona-muerta` (mm) | How far past h1 the FSR stays silent. It moves the onset, and therefore the onset error. |
-| `jump_force_n` | `--salto` (N) | Where on the V(F) table the FSR lands when it fires, so the size of the step. 2.3 N lands at about 185 mV. |
+| `contact_origin_m` | `--origin` (mm) | Where δ starts. It shifts the whole curve along p without changing its shape. |
+| `dead_zone_m` | `--dead-zone` (mm) | How far past h1 the FSR stays silent. It moves the onset, and therefore the onset error. |
+| `jump_force_n` | `--jump` (N) | Where on the V(F) table the FSR lands when it fires, so the size of the step. 2.3 N lands at about 185 mV. |
 | `exponent`, `gain_n` | refit | The steepness and curvature of the rise. These are fitted; tune them by changing the data, not by hand. |
 
 After changing any of these, rerun the script. Check that onset − h2 stays near 0
@@ -159,7 +159,7 @@ and that the two falsifications still score worse.
   10). The constants are means over all 50 cycles.
 - **Per-cycle scatter.** h2 − h1 ranges from 0.48 to 0.66 mm, so a single press can
   fire up to ~0.1 mm away from that cycle's h2.
-- **It does not fire on the arm as configured.** `fsr_tip` with the `herramienta`
+- **It does not fire on the arm as configured.** `fsr_tip` with the `tool`
   contact class sinks at most ~0.44 mm at 24–32 N. That is short of h1 alone, so on
   `MyPalletizer260_fsr.xml` this model reads 0 always. Using it on the arm would
   first need a dome compliance like the bench's, which means a contact-model

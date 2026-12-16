@@ -144,7 +144,7 @@ def test_blind_model_has_the_documented_shape(result: dict[str, Any]) -> None:
     """
     assert int(result["na_blind"]) == 3, "the three position servos must become activations"
     assert int(result["nx_blind"]) == 11, "nx = 2 * nv + na = 2 * 4 + 3"
-    assert int(result["nsensordata"]) == 15, "12 IMU channels + 3 efector_pos"
+    assert int(result["nsensordata"]) == 15, "12 IMU channels + 3 effector_pos"
 
 
 def test_filter_is_not_yet_consistent_on_real_data(result: dict[str, Any]) -> None:

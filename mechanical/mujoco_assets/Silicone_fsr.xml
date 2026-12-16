@@ -1,58 +1,59 @@
+<!-- Bench model, NOT the arm: a free sphere dropped on the floor, with its own
+     solref/solimp fitted to the 1 kg load-cell bench run (load error 0.25 N,
+     against 1.04 N for the plain `tool` class). Do NOT copy them to the arm: the
+     fit depends on an assumed density, and `fsr_tip` feels the arm's effective
+     mass. -->
 <mujoco model="silicone_fsr">
     <compiler angle="radian" />
 
-    <!-- 2 ms, como el brazo (default de MuJoCo; explicito para que no cambie). -->
+    <!-- 2 ms, like the arm (MuJoCo default; explicit so it cannot change). -->
     <option timestep="0.002" />
 
     <default>
-        <!-- Lo mismo que el brazo: nada choca salvo lo que lo pide. -->
+        <!-- As in the arm: nothing collides unless it asks to. -->
         <geom contype="0" conaffinity="0" />
-        <include file="contacto.xml" />
+        <include file="contact.xml" />
     </default>
 
     <worldbody>
         <camera name="lateral" pos="0 -0.25 0.06" xyaxes="1 0 0 0 0 1" fovy="35" />
-        <camera name="sigue" pos="0.15 -0.15 0.12" mode="targetbody" target="silicona" fovy="35" />
+        <camera name="follow" pos="0.15 -0.15 0.12" mode="targetbody" target="silicone" fovy="35" />
 
-        <!-- Arranca con el centro a 0.10 m: cae 83.5 mm hasta tocar el piso. -->
-        <body name="silicona" pos="0 0 0.10">
+        <!-- Starts with its centre at 0.10 m: falls 83.5 mm to the floor. -->
+        <body name="silicone" pos="0 0 0.10">
             <joint name="z" type="slide" axis="0 0 1" />
-            <!-- solref/solimp AJUSTADOS al ensayo de banco (2026-12-01), seccion 9 de
-                 notebooks/ensayo_fsr_celda1kg.ipynb: rama de carga, ciclos impares.
-                 Error en la carga de los ciclos pares: 0.25 N (con los de la clase
-                 herramienta, 1.04 N). La descarga no se puede reproducir.
-                 La fuerza sale ~ masa x d^2 x k x penetracion y la masa viene de una
-                 densidad SUPUESTA: si cambia la densidad, hay que volver a ajustar.
-                 No copiar al brazo: fsr_tip siente la masa efectiva del brazo.
-                 La clase herramienta sigue dando la prioridad del contacto. -->
-            <geom name="esfera" type="sphere" size="0.0165" density="1100"
-                  contype="2" conaffinity="1" class="herramienta"
+            <!-- solref/solimp FITTED to the bench run (2026-12-01), section 9 of
+                 notebooks/fsr_bench_cell1kg.ipynb: loading branch, odd cycles.
+                 Unloading cannot be reproduced. Force ~ mass x d^2 x k x
+                 penetration, with mass from an ASSUMED density: change the
+                 density and refit. The `tool` class still supplies priority. -->
+            <geom name="sphere" type="sphere" size="0.0165" density="1100"
+                  contype="2" conaffinity="1" class="tool"
                   solref="-159500 -559.1" solimp="0.3234 0.99 0.001964 0.5801 2.392"
                   rgba="0.20 0.20 0.22 1" />
-            <!-- Zona sensible, igual que fsr_pad: el <touch> suma la fuerza normal
-                 de los contactos de este body que caen adentro del site. -->
+            <!-- Sensing zone, like fsr_pad: the <touch> sums the normal force of
+                 this body's contacts falling inside the site. -->
             <site name="pad" type="sphere" size="0.0165" rgba="1 0 0 0.2" />
-            <site name="centro" size="0.002" rgba="1 1 1 1" />
+            <site name="center" size="0.002" rgba="1 1 1 1" />
         </body>
     </worldbody>
 
     <sensor>
-        <!-- Filas: 0 fuerza normal (N); 1-3 posicion del centro (m, mundo);
-             4-6 velocidad lineal del centro (m/s, mundo). La penetracion es
-             0.0165 - z, y el rebote se ve en el signo de vz despues del primer
-             contacto. -->
-        <touch name="fuerza" site="pad" />
-        <framepos name="pos_centro" objtype="site" objname="centro" />
-        <framelinvel name="vel_centro" objtype="site" objname="centro" />
+        <!-- Rows: 0 normal force (N); 1-3 centre position (m, world); 4-6 centre
+             linear velocity (m/s, world). Penetration is 0.0165 - z; the bounce
+             shows in the sign of vz after first contact. -->
+        <touch name="force" site="pad" />
+        <framepos name="center_pos" objtype="site" objname="center" />
+        <framelinvel name="center_vel" objtype="site" objname="center" />
     </sensor>
 
     <keyframe>
-        <!-- qpos de la junta deslizante: desplazamiento en z desde pos (m). -->
-        <key name="caida" qpos="0" />
-        <!-- Apenas tocando el piso, en reposo: centro en 0.10 - 0.0835 = 0.0165 m. -->
-        <key name="apoyada" qpos="-0.0835" />
+        <!-- qpos of the slide joint: z displacement from pos (m). -->
+        <key name="drop" qpos="0" />
+        <!-- Just touching the floor, at rest: centre at 0.10 - 0.0835 = 0.0165 m. -->
+        <key name="resting" qpos="-0.0835" />
     </keyframe>
 
-    <!-- Cielo y piso. Ultimo, como en los modelos del brazo; ver ../scene.xml. -->
+    <!-- Sky and floor, last, as in the arm models; see scene.xml. -->
     <include file="scene.xml" />
 </mujoco>

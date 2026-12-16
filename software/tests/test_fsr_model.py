@@ -123,15 +123,15 @@ def _load(path: Path) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def bench() -> dict[str, np.ndarray]:
-    ens = _load(resolve_repo_path("electronics", "FSR", "ensayo-fsr-20261109-1931_celda1kg.csv"))
-    hh = _load(resolve_repo_path("electronics", "FSR", "h1-h2-celda1kg.csv"))
+    ens = _load(resolve_repo_path("electronics", "FSR", "fsr-bench-20261109-1931_cell1kg.csv"))
+    hh = _load(resolve_repo_path("electronics", "FSR", "h1-h2-cell1kg.csv"))
     z = ens["z_mm"] / 1e3
-    phase = ens["fase"].astype(int)
-    cycle = ens["ciclo"].astype(int)
+    phase = ens["phase"].astype(int)
+    cycle = ens["cycle"].astype(int)
     h1 = np.full_like(z, np.nan)
     h2 = np.full_like(z, np.nan)
     force = np.full_like(z, np.nan)
-    for k, a, b in zip(hh["ciclo"].astype(int), hh["h1_mm"], hh["h2_mm"], strict=True):
+    for k, a, b in zip(hh["cycle"].astype(int), hh["h1_mm"], hh["h2_mm"], strict=True):
         s = cycle == k
         h1[s], h2[s] = a / 1e3, b / 1e3
         force[s] = ens["F_N"][s] - np.median(ens["F_N"][s & (phase == 1) & (ens["z_mm"] < 0.0)])
@@ -198,9 +198,9 @@ def test_silicone_model_penetration_is_the_stage_travel() -> None:
         str(resolve_repo_path("mechanical", "mujoco_assets", "Silicone_fsr.xml"))
     )
     data = mj.MjData(model)
-    row = sensor_layout(model)["pos_centro"]
-    radius = float(model.geom_size[model.geom("esfera").id][0])
-    mj.mj_resetDataKeyframe(model, data, model.key("apoyada").id)
+    row = sensor_layout(model)["center_pos"]
+    radius = float(model.geom_size[model.geom("sphere").id][0])
+    mj.mj_resetDataKeyframe(model, data, model.key("resting").id)
     q0 = float(data.qpos[0])
     for z in np.linspace(-0.5, 2.5, 13) * MM:
         data.qpos[0] = q0 - z

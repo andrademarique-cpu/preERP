@@ -1,14 +1,4 @@
-"""Alineacion temporal entre una consigna y lo que se midio.
-
-Levantado de `scripts/make_golden_run.py` en la fase P8 de ADR-0002, que a su
-vez lo habia levantado del notebook. El cuerpo es el mismo: lo unico que se
-agrego son las anotaciones de tipo que `mypy --strict` exige dentro del paquete
-y que el script no necesitaba. `test_analysis.py` lleva una copia textual de la
-version del script y exige que las dos den el MISMO float, bit a bit, sobre el
-log grabado -- el mismo truco de oraculo que usan `test_fusion_runner.py` y
-`test_calibration.py`, y la unica forma de que "se movio sin cambiarlo" sea una
-afirmacion verificable y no una promesa.
-"""
+"""Time alignment between a setpoint and what was measured."""
 
 from __future__ import annotations
 
@@ -27,26 +17,21 @@ def estimate_lag(
     max_lag_s: float = 0.6,
     n: int = 241,
 ) -> float:
-    """Retardo, en s, que mejor alinea la medida con la consigna (RMS minimo).
+    """Delay, in s, that best aligns the measurement with the setpoint (min RMS).
 
-    Positivo = la medida va ATRASADA respecto de la consigna. Se barre el
-    retardo y se interpola la consigna corrida sobre los sellos de tiempo
-    REALES de la medida, no sobre los nominales. Solo se usan las muestras que
-    caen dentro de la ventana valida, para que el arranque no invente
-    correlacion donde no la hay.
+    Positive = the measurement LAGS the setpoint. The shifted setpoint is
+    interpolated onto the measurement's REAL timestamps, using only samples
+    inside the valid window so start-up does not invent correlation.
 
-    Unidades: `t_ref` y `t_meas` en s (base monotona del host, absoluta);
-    `q_ref_deg` y `q_meas_deg` en grados, (N, k), una columna por junta.
+    Units: ``t_ref`` and ``t_meas`` in s (absolute monotonic host time);
+    ``q_ref_deg`` and ``q_meas_deg`` in degrees, (N, k), one column per joint.
 
-    El barrido es una grilla de `n` puntos sobre [0, max_lag_s], o sea 2.5 ms de
-    paso con los valores por defecto. Dos grabaciones que reporten 400 y 405 ms
-    son puntos adyacentes de esa grilla, no una discrepancia: tres grabaciones
-    del brazo dieron 400, 405 y 400 ms, asi que la dispersion es entre
-    grabaciones y no del estimador.
+    The sweep is an ``n``-point grid over [0, max_lag_s] (2.5 ms by default), so
+    400 and 405 ms are adjacent grid points: three arm recordings gave 400, 405
+    and 400 ms, a spread between recordings, not of the estimator.
 
-    Devuelve NaN -- no levanta -- cuando no hay suficientes muestras dentro de
-    la ventana, porque el llamador tipico es un plot y abortar la corrida por un
-    log corto seria peor que dibujar un hueco.
+    Returns NaN (does not raise) with too few samples in the window: the usual
+    caller is a plot, and a gap beats aborting on a short log.
     """
     if len(t_meas) < 4:
         return float("nan")

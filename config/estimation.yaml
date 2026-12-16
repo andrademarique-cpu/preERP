@@ -2,20 +2,12 @@
 #
 # Read by erp.io.config.load_config (ADR-0002 P7), which parses this file into
 # frozen dataclasses and validates it. Before P7 nothing read it, so it was
-# documentation that could not drift-check itself -- and it had in fact drifted:
-# the IMU wiring below was written out four times across the tree and two of the
-# copies disagreed with this one. This file is now the definition; the others
-# were corrected to match it.
+# documentation that could not drift-check itself. This file is now the
+# definition of the IMU wiring; nothing else may restate it.
 #
 # Units are stated on every physical quantity. Silent unit and frame mismatches
 # are the main correctness risk in a sensor fusion codebase, so the unit is
 # part of the key's meaning, not a comment for humans only.
-#
-# The finger sections that used to live here (`joints`, `finger_ekf`,
-# `finger_ekf_blind`, `imu_proximal`, `imu_distal`, `gyro_proximal`, `encoders`)
-# described a 2-link finger whose code was deleted in 1987f00. They were not
-# discarded: their measured and tuned values, which are the only record of why
-# those numbers were what they were, moved to ADR-0001 appendix A at P7.
 
 time:
   # Single monotonic host time base shared by every sensor and input: absolute
@@ -37,8 +29,7 @@ inputs:
   # than off the trajectory's own sample axis.
   #
   # 25 Hz is what notebooks/mypalletizer260EKF.ipynb streams at (STREAM_RATE_HZ)
-  # and what the golden run was generated with. It was 200 here until P7, a
-  # leftover from the finger stack that no arm run has ever used.
+  # and what the golden run was generated with.
   rate_hz: 25
   # Commanded inputs are piecewise constant between updates. This is what the
   # hardware does, not an approximation of it.
@@ -46,7 +37,7 @@ inputs:
   # Seconds between latching a command and it reaching the plant (bus/driver
   # transport). NOT the servo time constant, and NOT the ~0.395 s the arm lags
   # the MuJoCo replay by -- that is measured end to end and lives under
-  # `arm_lag_s` below. TODO: unmeasured on the real chain; see ADR-0001 7.
+  # `arm_lag_s` below. TODO: unmeasured on the real chain.
   actuation_delay_s: 0.0
 
 sensors:
@@ -68,7 +59,7 @@ sensors:
     device_scale: 1.0e-6        # s per device tick (micros)
     clock_window_s: 2.0         # s, ClockSync minimum window
     buffer_len: 4096            # samples held between drains
-    rate_hz: 20                 # measured on data/raw/imu_trajectory_log.csv (50 +- 1 ms)
+    rate_hz: 20                 # measured on data/raw/imu_trajectory_raw.csv (50 +- 1 ms)
     keys: [IMU_0.ax, IMU_0.ay, IMU_0.az, IMU_1.ax, IMU_1.ay, IMU_1.az,
            IMU_0.wx, IMU_0.wy, IMU_0.wz, IMU_1.wx, IMU_1.wy, IMU_1.wz]
     # MuJoCo sensor name -> device channels. IMU_0 is on link1, IMU_1 on link2.

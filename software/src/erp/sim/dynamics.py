@@ -1,12 +1,9 @@
-"""`MujocoDynamics`: MuJoCo detras del contrato `DiscreteDynamics`.
+"""``MujocoDynamics``: MuJoCo behind the ``DiscreteDynamics`` contract.
 
-Es la pieza que saca el `MjModel` de adentro del EKF. El filtro pasa a hablar
-con un protocolo de numpy, y este modulo es el unico lugar donde ese protocolo
-se cumple con fisica de verdad.
-
-No toca la API de mujoco directamente: llama a `erp.sim.mujoco`, que sigue
-siendo el unico modulo que lo hace, y por eso no se escapa ningun `Any` hacia
-el estimador.
+This is what keeps the ``MjModel`` out of the EKF: the filter talks to a numpy
+protocol, and this module is the only place where that protocol is satisfied
+with real physics. It does not call the mujoco API itself; it calls
+``erp.sim.mujoco``, so no ``Any`` escapes towards the estimator.
 """
 
 from __future__ import annotations
@@ -18,12 +15,12 @@ import numpy.typing as npt
 
 from erp.core.types import Array
 from erp.sim.mujoco import (
-    observe_gravedad_with_jacobian,
+    observe_gravity_with_jacobian,
     observe_with_jacobian,
     state_dim,
     step_with_jacobian,
 )
-from erp.sim.plant import distancia_con_jacobiana, geoms_por_clase
+from erp.sim.plant import distance_with_jacobian, geoms_by_class
 
 MjModel = Any
 MjData = Any
@@ -32,47 +29,45 @@ __all__ = ["MujocoContactGeometry", "MujocoDynamics"]
 
 
 class MujocoDynamics:
-    """`DiscreteDynamics` sobre un `MjModel` + `MjData`.
+    """``DiscreteDynamics`` over an ``MjModel`` + ``MjData``.
 
-    El modelo que se le pasa decide si el filtro que lo use es sano o no, y esa
-    eleccion no es de este modulo: `blind_variant` deja las activaciones como
-    random walk (que es lo que el EKF ciego estima en lugar del comando que
-    nunca recibe), mientras que el modelo de planta las decae a cero. La planta
-    es la que GENERA la verdad; nunca es sobre la que corre el filtro.
+    The model passed in decides whether a filter using it is sound, and that
+    choice is not this module's: ``blind_variant`` turns the activations into a
+    random walk (what the blind EKF estimates instead of the command it never
+    receives), while the plant model decays them to zero. The plant GENERATES
+    the truth; the filter never runs on it.
 
-    Guarda su propio `MjData`. No es reentrante ni thread-safe: dos hilos
-    llamando `step` sobre la misma instancia se pisan el `MjData`. En este
-    proyecto el filtro corre en el hilo principal y los sensores en los suyos,
-    asi que alcanza; si alguna vez hay dos filtros, van dos `MjData`.
+    Owns its ``MjData``, so it is neither reentrant nor thread-safe. The filter
+    runs on the main thread here; a second filter needs a second ``MjData``.
 
     Parameters
     ----------
     model, data:
-        Lo que devuelve `erp.sim.plant.blind_variant`.
+        What ``erp.sim.plant.blind_variant`` returns.
     eps:
-        Paso de la diferencia finita (`mjd_transitionFD`, o la centrada de
-        `observe_gravedad_with_jacobian`).
-    acelerometro:
-        Que lee un acelerometro en `observe`. "completo" (por defecto, la
-        corrida congelada): gravedad + el `qacc` instantaneo de `mj_forward`.
-        "gravedad": `qacc := 0`, solo gravedad y terminos de velocidad. En el
-        brazo real el `qacc` instantaneo deja al filtro explicar un residuo de
-        1 sigma con una aceleracion fantasma y corre J2/J3 ~4 grados; ver
-        `erp.sim.mujoco.observe_gravedad_with_jacobian`. `step` no cambia.
+        Finite-difference step (``mjd_transitionFD``, or the centred one of
+        ``observe_gravity_with_jacobian``).
+    accelerometer:
+        What an accelerometer reads in ``observe``. ``"full"`` (default, the
+        golden run): gravity + ``mj_forward``'s instantaneous ``qacc``.
+        ``"gravity"``: ``qacc := 0``, gravity and velocity terms only. On the real
+        arm the instantaneous ``qacc`` lets the filter explain a 1-sigma residual
+        with a phantom acceleration and shifts J2/J3 by ~4 degrees; see
+        ``erp.sim.mujoco.observe_gravity_with_jacobian``. ``step`` is unchanged.
     """
 
-    ACELEROMETROS = ("completo", "gravedad")
+    ACCELEROMETERS = ("full", "gravity")
 
     def __init__(
-        self, model: MjModel, data: MjData, *, eps: float = 1e-6, acelerometro: str = "completo"
+        self, model: MjModel, data: MjData, *, eps: float = 1e-6, accelerometer: str = "full"
     ) -> None:
         if eps <= 0.0:
-            raise ValueError(f"eps tiene que ser > 0, es {eps}")
-        if acelerometro not in self.ACELEROMETROS:
+            raise ValueError(f"eps must be > 0, got {eps}")
+        if accelerometer not in self.ACCELEROMETERS:
             raise ValueError(
-                f"acelerometro debe ser uno de {self.ACELEROMETROS}, no {acelerometro!r}"
+                f"accelerometer must be one of {self.ACCELEROMETERS}, not {accelerometer!r}"
             )
-        self.acelerometro = acelerometro
+        self.accelerometer = accelerometer
         self.model = model
         self.data = data
         self.eps = float(eps)
@@ -82,7 +77,7 @@ class MujocoDynamics:
         self.dt: float = float(model.opt.timestep)
 
     def step(self, x: npt.ArrayLike, u: npt.ArrayLike) -> tuple[Array, Array]:
-        """`(x_next, F)`, las dos desde una sola carga del `MjData`."""
+        """``(x_next, F)``, both from a single ``MjData`` load."""
         x_next, F = step_with_jacobian(
             np.asarray(x, dtype=np.float64),
             np.asarray(u, dtype=np.float64),
@@ -93,8 +88,8 @@ class MujocoDynamics:
         return np.asarray(x_next, dtype=np.float64), np.asarray(F, dtype=np.float64)
 
     def observe(self, x: npt.ArrayLike, u: npt.ArrayLike) -> tuple[Array, Array]:
-        """`(z, H)` completas, del mismo punto. Ver `acelerometro`."""
-        obs = (observe_gravedad_with_jacobian if self.acelerometro == "gravedad"
+        """Full ``(z, H)`` from the same point. See ``accelerometer``."""
+        obs = (observe_gravity_with_jacobian if self.accelerometer == "gravity"
                else observe_with_jacobian)
         z, H = obs(
             np.asarray(x, dtype=np.float64),
@@ -108,32 +103,29 @@ class MujocoDynamics:
     def __repr__(self) -> str:
         return (
             f"MujocoDynamics(nx={self.nx}, nz={self.nz}, nu={self.nu}, "
-            f"dt={self.dt * 1e3:.0f} ms, acelerometro={self.acelerometro})"
+            f"dt={self.dt * 1e3:.0f} ms, accelerometer={self.accelerometer})"
         )
 
 
 class MujocoContactGeometry:
-    """`ContactGeometry` sobre el MAPA de la escena: herramienta vs solidos conocidos.
+    """``ContactGeometry`` over the scene MAP: the tool against known solids.
 
-    El modelo que se le pasa es el de la PLANTA cargado con `load_model` (por
-    ejemplo `MyPalletizer260_fsr.xml` o `MyPalletizer260_fsr_escaleras.xml`),
-    NO el modelo ciego de la dinamica. Son dos cosas a proposito: el mapa
-    necesita los solidos (piso y props con conaffinity = 2) y la dinamica del
-    filtro no tiene que tenerlos -- con contacto en la dinamica el estimado se
-    pega al piso al levantar (`scripts/medir_penetracion.py`). Las dos comparten
-    el brazo: mismo nq = nv y mismo orden, asi que `x[:nv]` vale para las dos.
+    The model passed in is the PLANT loaded with ``load_model`` (e.g.
+    ``MyPalletizer260_fsr.xml`` or ``MyPalletizer260_fsr_stairs.xml``), NOT the
+    blind dynamics model. That split is deliberate: the map needs the solids
+    (floor and props with ``conaffinity = 2``) and the filter's dynamics must not
+    have them, or the estimate sticks to the floor on lift-off
+    (``scripts/measure_penetration.py``). Both share the arm (same nq = nv and
+    joint order), so ``x[:nv]`` indexes both.
 
-    `herramienta` es la geometria SENSIBLE, por nombre: `fsr_tip`, la cupula que
-    cubre el `fsr_pad` del `<touch>`. ON quiere decir que toco la cupula, no el
-    cilindro del adaptador ni el `ee_collider`.
+    ``tool`` is the SENSING geom, by name: ``fsr_tip``, the dome over the
+    ``<touch>`` pad. ON means the dome touched, not the adapter cylinder or the
+    ``ee_collider``.
 
-    `nx` es el del FILTRO, no el del mapa: el mapa es la planta (na = 0, nx = 8)
-    y el filtro corre sobre el modelo ciego (na = 3, nx = 11). Se exige que el
-    mapa tenga el mismo nv y que entre en `nx`; las activaciones no mueven la
-    distancia y su bloque de `D` es cero.
-
-    `data` es un `MjData` PROPIO del mapa (el de `load_model`); se escribe su
-    qpos en cada llamada.
+    ``nx`` is the FILTER's (blind model, na = 3, nx = 11), not the map's (plant,
+    na = 0, nx = 8). Activations do not move the distance, so their block of
+    ``D`` is zero. ``data`` is the map's own ``MjData``; its qpos is written on
+    every call.
     """
 
     def __init__(
@@ -142,38 +134,38 @@ class MujocoContactGeometry:
         data: MjData,
         nx: int,
         *,
-        herramienta: str = "fsr_tip",
+        tool: str = "fsr_tip",
         dist_max: float = 0.5,
     ) -> None:
-        nombres = [str(model.geom(g).name) for g in range(int(model.ngeom))]
-        if herramienta not in nombres:
-            con_nombre = sorted(n for n in nombres if n)
-            raise KeyError(f"el mapa no tiene el geom {herramienta!r}; tiene {con_nombre}")
-        _, obstaculos = geoms_por_clase(model)
-        if obstaculos.size == 0:
-            raise ValueError("el mapa no tiene solidos (ningun geom con conaffinity = 2)")
+        names = [str(model.geom(g).name) for g in range(int(model.ngeom))]
+        if tool not in names:
+            named = sorted(n for n in names if n)
+            raise KeyError(f"the map has no geom {tool!r}; it has {named}")
+        _, obstacles = geoms_by_class(model)
+        if obstacles.size == 0:
+            raise ValueError("the map has no solids (no geom with conaffinity = 2)")
         if int(model.nq) != int(model.nv) or nx < 2 * int(model.nv):
             raise ValueError(
-                f"el mapa (nq={model.nq}, nv={model.nv}) no encaja en un estado de nx={nx}"
+                f"the map (nq={model.nq}, nv={model.nv}) does not fit a state of nx={nx}"
             )
         self.model = model
         self.data = data
-        self.herramienta = np.array([nombres.index(herramienta)], dtype=np.intp)
-        self.obstaculos = obstaculos
+        self.tool = np.array([names.index(tool)], dtype=np.intp)
+        self.obstacles = obstacles
         self.dist_max = float(dist_max)
         self.nx: int = int(nx)
 
     def distance(self, x: npt.ArrayLike) -> tuple[float, Array]:
         xa = np.asarray(x, dtype=np.float64)
         if xa.size != self.nx:
-            raise ValueError(f"x tiene {xa.size} elementos, el mapa pide {self.nx}")
-        return distancia_con_jacobiana(
-            self.model, self.data, xa, self.herramienta, self.obstaculos, self.dist_max
+            raise ValueError(f"x has {xa.size} elements, the map expects {self.nx}")
+        return distance_with_jacobian(
+            self.model, self.data, xa, self.tool, self.obstacles, self.dist_max
         )
 
     def __repr__(self) -> str:
-        nombre = self.model.geom(int(self.herramienta[0])).name
+        name = self.model.geom(int(self.tool[0])).name
         return (
-            f"MujocoContactGeometry(herramienta={nombre!r}, "
-            f"obstaculos={len(self.obstaculos)}, nx={self.nx})"
+            f"MujocoContactGeometry(tool={name!r}, "
+            f"obstacles={len(self.obstacles)}, nx={self.nx})"
         )

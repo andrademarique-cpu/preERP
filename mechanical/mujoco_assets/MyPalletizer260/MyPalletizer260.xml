@@ -7,7 +7,7 @@
         <mesh scale="0.001 0.001 0.001" />
         <geom contype="0" conaffinity="0" />
         <include file="../axis_xyz.xml" />
-        <include file="../contacto.xml" />
+        <include file="../contact.xml" />
     </default>
     <custom>
         <numeric name="ground_offset" data="0.06052" />
@@ -18,9 +18,8 @@
         <mesh name="link1_visual" file="meshes\link1\visual.stl" />
         <mesh name="link2_visual" file="meshes\link2\visual.stl" />
         <mesh name="act_visual" file="meshes\act\visual.stl" />
-        <!-- Un color por cuerpo. Los tonos se eligen fuera del rojo/verde/azul
-             saturados que usa la triada de ejes (../axis_xyz.xml) para que el
-             indicador de marco siga leyendose encima de la malla. -->
+        <!-- One colour per body, away from the saturated red/green/blue of the
+             axis triad (../axis_xyz.xml) so the frame indicator stays readable. -->
         <material name="mat_base_link" rgba="0.25 0.28 0.33 1" specular="0.3" shininess="0.4" />
         <material name="mat_rot"       rgba="0.95 0.55 0.10 1" specular="0.3" shininess="0.4" />
         <material name="mat_link1"     rgba="0.10 0.65 0.70 1" specular="0.3" shininess="0.4" />
@@ -53,12 +52,11 @@
                         <geom class="axis_z" /> <geom class="axis_z_tip" />
                     </frame>
                     <body name="link2" pos="0 0 0" quat="1 0 0 0">
-                        <!-- link2 (= J3 de la API) llega a valores NEGATIVOS: el tope inferior
-                             medido el 2026-10-21 va de ~-13 grados (J2 = 0) a ~-110 (J2 = 90),
-                             ver docs/j2j3_envelope_handoff.md. El piso es el limite de la API,
-                             -92 grados: mas abajo no se puede comandar. El tope real depende de
-                             link1 y un `range` es una caja por junta, asi que esa parte la impone
-                             la envolvente de JointMap (erp.robot.CoupledLimit), no este XML. -->
+                        <!-- link2 (= API J3) reaches NEGATIVE values: the lower stop measured
+                             2026-10-21 runs from ~-13 deg (J2 = 0) to ~-110 (J2 = 90). The floor
+                             here is the API limit, -92 deg. The real stop depends on link1, and a
+                             `range` is a per-joint box, so that part is enforced by JointMap's
+                             envelope (erp.robot.CoupledLimit), not by this XML. -->
                         <joint type="hinge" name="link2" axis="0 0 -1" pos="0 0.13 -0.023999556" ref="1.57" range="-1.6057 1.05" damping="0.955"/>
                         <geom mesh="link2_visual" name="link2_visual_geom" type="mesh" material="mat_link2" pos="0 0 0" quat="1 0 0 0" />
                         <inertial mass="0.247104" pos="0.004638108 0.098050313 0.000943384" fullinertia="6.06900e-4 1.77079e-4 6.50257e-4 5.97245e-5 1.68248e-6 -8.05481e-6" />
@@ -73,8 +71,8 @@
                             <joint type="hinge" name="act" axis="-1 0 0" pos="0.020500444 -0.030711131 -0.027" ref="1.57" />
                             <geom mesh="act_visual" name="act_visual_geom" type="mesh" material="mat_act" pos="0 0 0" quat="1 0 0 0" />
                             <inertial mass="0.0495256" pos="-0.000000054 -0.003980175 -0.025138034" fullinertia="2.29199e-5 1.77687e-5 1.66803e-5 0 0 6.86140e-7" />
-                            <frame name="efector_frame" pos="0 0.003 -0.05" quat="1 0 0 0">
-                                <site name="efector" />
+                            <frame name="effector_frame" pos="0 0.003 -0.05" quat="1 0 0 0">
+                                <site name="effector" />
                                 <geom class="axis_o" />
                                 <geom class="axis_x" /> <geom class="axis_x_tip" />
                                 <geom class="axis_y" /> <geom class="axis_y_tip" />
@@ -82,7 +80,7 @@
                             </frame>
                             <geom name="ee_collider" type="cylinder"
                                   fromto="0 0 0 0 0.003 -.05" size="0.018"
-                                  mass="0" contype="2" conaffinity="1" class="herramienta"
+                                  mass="0" contype="2" conaffinity="1" class="tool"
                                   rgba="0.95 0.35 0.10 0.55" group="3" />
                         </body>
                     </body>
@@ -94,8 +92,8 @@
     <actuator>
         <position name="rot_servo"   joint="rot"   kp="10"  forcerange="-4.0 4.0" ctrlrange="-2.79 2.79"/>
         <position name="link1_servo" joint="link1" kp="80" forcerange="-7.0 7.0" ctrlrange="0 1.57"/>
-        <!-- link2: -1.6055 rad = -91.99 grados, apenas ADENTRO del -92 de la API
-             (demo_teleop_real.py verifica al arrancar que ctrlrange cae dentro). -->
+        <!-- link2: -1.6055 rad = -91.99 deg, just INSIDE the API's -92
+             (demo_teleop_real.py checks at start-up that ctrlrange fits). -->
         <position name="link2_servo" joint="link2" kp="40" forcerange="-2.0 2.0" ctrlrange="-1.6055 1.04"/>
     </actuator>
     <sensor>
@@ -103,37 +101,31 @@
         <accelerometer name="link2_acc" site="link2_site" />
         <gyro name="link1_gyro" site="link1_site" />
         <gyro name="link2_gyro" site="link2_site" />
-        <framepos name="efector_pos" objtype="site" objname="efector" />
+        <framepos name="effector_pos" objtype="site" objname="effector" />
     </sensor>
 
     <equality>
-        <tendon name="mantener_vertical" tendon1="acople_paletizador"
+        <tendon name="keep_vertical" tendon1="palletizer_coupling"
                 polycoef="1.5707963 1 0 0 0"
                 solref="0.004 1" solimp="0.99 0.9999 0.001 0.5 2"/>
     </equality>
     <tendon>
-        <fixed name="acople_paletizador">
+        <fixed name="palletizer_coupling">
             <joint joint="link1" coef="1"/>
             <joint joint="link2" coef="1"/>
             <joint joint="act" coef="1"/>
         </fixed>
     </tendon>
-    <!-- act = 1.5693, no 1.57: es el valor que satisface la igualdad de arriba
-         EXACTO (q1+q2+qa = L0 + a0 = 1.5693), asi el arranque no tiene un
-         empujon del solver en el primer paso. -->
+    <!-- act = 1.5693, not 1.57: the value that satisfies the equality above
+         EXACTLY (q1+q2+qa = L0 + a0 = 1.5693), so the solver does not shove the
+         arm on the first step. -->
     <keyframe>
         <key name="home" qpos="0 0 0 1.5693" qvel="0 0 0 0" ctrl="0 0 0" />
     </keyframe>
 
-    <!-- Cielo y piso. Va ULTIMO a proposito: el escenario trae un
-         <body name="scenery"> y el orden de los cuerpos decide la numeracion de
-         los geoms, asi que puesto aca el piso queda con el ultimo id y no
-         corre ninguno de los del brazo. El detalle esta explicado en
-         ../scene.xml y lo afirma test_plant.py.
-
-         El cielo es decorado; el PISO NO. Lleva contype/conaffinity para que el
-         `ee_collider` apoye en vez de hundirse. El resto del brazo lo atraviesa
-         igual que antes. Verificado que la corrida dorada no lo toca: sus 1848
-         estados estimados dan ncon = 0. -->
+    <!-- Sky and floor, LAST on purpose: body order decides geom numbering, so
+         here the floor takes the last ids and shifts none of the arm's (see
+         ../scene.xml; test_plant.py pins it). The floor is solid for the
+         `ee_collider`; the golden run never touches it (ncon = 0 throughout). -->
     <include file="../scene.xml"/>
 </mujoco>

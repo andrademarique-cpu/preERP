@@ -1,60 +1,52 @@
-"""Serial plotter en vivo para el firmware ErisMPUFSR (Teensy 3.6).
+"""Live serial plotter for the ErisMPUFSR firmware (Teensy 3.6).
 
-El firmware vive fuera de este repo, en un proyecto PlatformIO
-(``Documents/PlatformIO/Projects/ErisMPUFSR``), y parte de la flavor
-``ErisMPU`` de https://github.com/JonathanCamargo/Eris (la copia de
-``firmware/ErisMPU/`` es idéntica). Este script es una herramienta de banco
-para ver las IMUs; no pasa por ``erp.sensors`` y no alimenta al filtro.
+The firmware is a PlatformIO project (``firmware/ErisMPUFSR/`` on machine A,
+untracked), built from the ``ErisMPU`` flavour of
+https://github.com/JonathanCamargo/Eris. This script is a bench tool for looking
+at the IMUs; it does not go through ``erp.sensors`` and feeds nothing to the
+filter.
 
-Lee el modo ASCII del firmware -- líneas ``FEATURE.señal:valor`` separadas por
-comas, p. ej.::
+It reads the firmware's ASCII mode -- comma-separated ``FEATURE.signal:value``
+lines, e.g.::
 
     IMU_0.ax:0.123,IMU_0.ay:-0.045,IMU_0.az:9.791,IMU_0.wx:0.001,...,IMU_1.wz:0.002
 
-y las grafica en ventanas deslizantes, una columna por dispositivo
-(``IMU_0``, ``IMU_1``, ...):
+and plots them in sliding windows, one column per device (``IMU_0``, ``IMU_1``,
+...):
 
-* fila "acel": señales que empiezan con ``a`` -- aceleración lineal, m/s²,
-  ejes del chip (MPU9250), con gravedad incluida (en reposo una componente
-  marca ~±9.81);
-* fila "gyro": señales que empiezan con ``w`` -- velocidad angular, rad/s,
-  ejes del chip;
-* fila "voltaje": señales que terminan en ``_mv`` -- mV; hoy ``FSR.v_mv``, el
-  voltaje del divisor del FSR402 (3V3 -- FSR -- pin 14 -- 10 kΩ -- GND).
-  Sin fuerza ~0 mV, sube al presionar. El firmware manda solo el voltaje;
-  ``R_FSR = 10000 * (3300 - V) / V`` se calcula aquí si hace falta;
-* fila "otras": todo lo demás.
+* row "accel": signals starting with ``a`` -- linear acceleration, m/s^2, chip
+  axes (MPU9250), gravity included (at rest one component reads ~+-9.81);
+* row "gyro": signals starting with ``w`` -- angular velocity, rad/s, chip axes;
+* row "voltage": signals ending in ``_mv`` -- mV; today ``FSR.v_mv``, the FSR402
+  divider voltage (3V3 -- FSR -- pin 14 -- 10 kohm -- GND). ~0 mV with no force,
+  rising under load. ``R_FSR = 10000 * (3300 - V) / V`` if needed;
+* row "other": everything else.
 
-Las señales se descubren de las líneas mismas: si el firmware agrega una
-feature al stream, aparece sin tocar este script.
+Signals are discovered from the lines themselves: a feature the firmware adds to
+the stream appears without touching this script.
 
-**Es un monitor, no un registro.** En modo ASCII el firmware imprime solo la
-muestra más nueva de cada feature a 20 Hz (ERIS_ASCII_PERIOD_MS = 50 ms) aunque
-muestree a 250 Hz. El tiempo del eje x es la hora de *llegada* al PC
-(``time.perf_counter``), no el instante de muestreo.
+**A monitor, not a logger.** The x axis is the host *arrival* time
+(``time.perf_counter``), not the sample instant.
 
-Uso, desde la raíz del repo (entorno ``erp`` en la máquina A, ``EKF`` en la
-B; ambos tienen pyserial + pyqtgraph + PyQt5)::
+Usage, from the repo root::
 
-    python scripts/serial_plotter.py                 # autodetecta el Teensy
-    python scripts/serial_plotter.py --port COM6 --ventana 20
-    python scripts/serial_plotter.py --features IMU_0 IMU_1   # sin el FSR
+    python scripts/serial_plotter.py                 # autodetects the Teensy
+    python scripts/serial_plotter.py --port COM6 --window 20
+    python scripts/serial_plotter.py --features IMU_0 IMU_1   # without the FSR
 
-Por defecto pide ``IMU_0 IMU_1 FSR``. Un firmware sin la feature ``FSR`` (el
-ErisMPU original) rechaza la lista **entera** y no manda nada -- en la consola
-aparece ``<<ERROR>>COMMAND``; usa ``--features IMU_0 IMU_1`` con él.
+The default asks for ``IMU_0 IMU_1 FSR``. A firmware without the ``FSR`` feature
+(the original ErisMPU) rejects the **whole** list and sends nothing -- the console
+shows ``<<ERROR>>COMMAND``; use ``--features IMU_0 IMU_1`` with it.
 
-La autodetección busca el VID de PJRC (0x16C0), así que no abre por error el
-puerto del brazo (el notebook usa COM6/COM7 fijos, y la asignación cambia
-según el orden en que se conectan).
+Autodetection looks for PJRC's VID (0x16C0), so it does not open the arm's port
+by mistake (the COM assignment depends on plug order).
 
-Al conectar manda ``S_OFF``, ``S_MODE ASCII``, ``S_F <features>``, ``S_ON``,
-así funciona aunque la placa haya quedado en modo binario
-(``--no-configurar`` lo evita). El puerto no puede estar abierto en otro
-programa (monitor serie de PlatformIO / Arduino): Windows da "Access is
-denied".
+On connecting it sends ``S_OFF``, ``S_MODE ASCII``, ``S_F <features>``, ``S_ON``,
+so it works even if the board was left in binary mode (``--no-configure`` skips
+it). The port cannot be open in another program (PlatformIO / Arduino serial
+monitor): Windows says "Access is denied".
 
-Teclas: ``Espacio`` pausa/reanuda, ``R`` reinicia el autoescalado en Y.
+Keys: ``Space`` pause/resume, ``R`` reset the Y autoscale.
 """
 
 from __future__ import annotations
@@ -75,196 +67,196 @@ from serial.tools import list_ports
 
 TEENSY_VID = 0x16C0
 
-# FEATURE.señal:valor. El valor puede ser "nan"/"inf"/"ovf" (Print::print de
-# Arduino para floats no representables).
-_CAMPO = re.compile(
+# FEATURE.signal:value. The value may be "nan"/"inf"/"ovf" (Arduino's
+# Print::print for unrepresentable floats).
+_FIELD = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*):"
     r"(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|-?nan|-?inf|ovf)"
 )
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
-COLORES = {"x": "#e6194b", "y": "#3cb44b", "z": "#4363d8"}
-PALETA_EXTRA = ["#f58231", "#911eb4", "#42d4f4", "#f032e6", "#bfef45", "#9a6324"]
-GRUPOS = [
-    ("acel", "aceleración [m/s²]"),
-    ("gyro", "vel. angular [rad/s]"),
-    ("voltaje", "voltaje [mV]"),
-    ("otras", "valor"),
+COLORS = {"x": "#e6194b", "y": "#3cb44b", "z": "#4363d8"}
+EXTRA_PALETTE = ["#f58231", "#911eb4", "#42d4f4", "#f032e6", "#bfef45", "#9a6324"]
+GROUPS = [
+    ("accel", "acceleration [m/s²]"),
+    ("gyro", "angular velocity [rad/s]"),
+    ("voltage", "voltage [mV]"),
+    ("other", "value"),
 ]
 
 
-def parse_linea(linea: str) -> dict[tuple[str, str], float]:
-    """Extrae ``{(feature, señal): valor}`` de una línea ASCII del firmware.
+def parse_line(line: str) -> dict[tuple[str, str], float]:
+    """Extract ``{(feature, signal): value}`` from one firmware ASCII line.
 
-    Tolera basura alrededor (bytes de framing de los paquetes de texto); una
-    línea sin campos devuelve ``{}``.
+    Tolerates surrounding garbage (text-packet framing bytes); a line with no
+    fields returns ``{}``.
     """
     out: dict[tuple[str, str], float] = {}
-    for feat, sen, val in _CAMPO.findall(linea):
+    for feat, sig, val in _FIELD.findall(line):
         try:
-            out[(feat, sen)] = float(val)
-        except ValueError:          # "ovf" y similares
-            out[(feat, sen)] = float("nan")
+            out[(feat, sig)] = float(val)
+        except ValueError:          # "ovf" and similar
+            out[(feat, sig)] = float("nan")
     return out
 
 
-def grupo_de(senal: str) -> str:
-    if senal.startswith("a") and len(senal) == 2:
-        return "acel"
-    if senal.startswith("w") and len(senal) == 2:
+def group_of(signal: str) -> str:
+    if signal.startswith("a") and len(signal) == 2:
+        return "accel"
+    if signal.startswith("w") and len(signal) == 2:
         return "gyro"
-    if senal.lower().endswith("_mv"):
-        return "voltaje"
-    return "otras"
+    if signal.lower().endswith("_mv"):
+        return "voltage"
+    return "other"
 
 
-def autodetectar_puerto() -> str | None:
+def autodetect_port() -> str | None:
     teensys = [p.device for p in list_ports.comports() if p.vid == TEENSY_VID]
     return teensys[0] if teensys else None
 
 
-class Lector(threading.Thread):
-    """Hilo que lee el puerto y encola ``(t_llegada_s, {(feat, señal): valor})``.
+class Reader(threading.Thread):
+    """Thread that reads the port and queues ``(t_arrival_s, {(feat, signal): value})``.
 
-    Las líneas sin datos (mensajes del firmware) van a la consola.
+    Lines with no data (firmware messages) go to the console.
     """
 
     def __init__(
-        self, puerto: serial.Serial, cola: queue.SimpleQueue, configurar: list[str] | None
+        self, port: serial.Serial, q: queue.SimpleQueue, configure: list[str] | None
     ):
         super().__init__(daemon=True)
-        self.puerto = puerto
-        self.cola = cola
-        self.configurar = configurar
-        self.vivo = True
+        self.port = port
+        self.queue = q
+        self.configure = configure
+        self.alive = True
 
     def run(self) -> None:
-        if self.configurar is not None:
+        if self.configure is not None:
             time.sleep(0.3)
-            for cmd in ["S_OFF", "S_MODE ASCII", "S_F " + " ".join(self.configurar), "S_ON"]:
-                self.puerto.write((cmd + "\n").encode("ascii"))
+            for cmd in ["S_OFF", "S_MODE ASCII", "S_F " + " ".join(self.configure), "S_ON"]:
+                self.port.write((cmd + "\n").encode("ascii"))
                 time.sleep(0.15)
-        while self.vivo:
+        while self.alive:
             try:
-                crudo = self.puerto.readline()
+                raw = self.port.readline()
             except serial.SerialException as e:
                 print(f"[serial] {e}", file=sys.stderr)
-                self.cola.put(None)
+                self.queue.put(None)
                 return
-            if not crudo:
+            if not raw:
                 continue
             t = time.perf_counter()
-            linea = crudo.decode("ascii", "replace")
-            valores = parse_linea(linea)
-            if valores:
-                self.cola.put((t, valores))
+            line = raw.decode("ascii", "replace")
+            values = parse_line(line)
+            if values:
+                self.queue.put((t, values))
             else:
-                texto = _CONTROL.sub(" ", linea).strip()
-                if texto:
-                    print(f"[eris] {texto}")
+                text = _CONTROL.sub(" ", line).strip()
+                if text:
+                    print(f"[eris] {text}")
 
 
 class Plotter(QtWidgets.QMainWindow):
-    def __init__(self, ventana_s: float, titulo: str):
+    def __init__(self, window_s: float, title: str):
         super().__init__()
-        self.ventana_s = ventana_s
-        self.setWindowTitle(titulo)
+        self.window_s = window_s
+        self.setWindowTitle(title)
         self.resize(1300, 800)
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
-        self.estado = QtWidgets.QLabel("esperando datos...")
-        self.estado.setStyleSheet("font-family: Consolas, monospace; padding: 4px;")
+        self.status = QtWidgets.QLabel("waiting for data...")
+        self.status.setStyleSheet("font-family: Consolas, monospace; padding: 4px;")
         self.glw = pg.GraphicsLayoutWidget()
-        lay.addWidget(self.estado)
+        lay.addWidget(self.status)
         lay.addWidget(self.glw)
         self.setCentralWidget(central)
 
-        self.columnas: list[str] = []                       # features, en orden de llegada
-        self.plots: dict[tuple[str, str], pg.PlotItem] = {}  # (feature, grupo) -> plot
-        self.curvas: dict[tuple[str, str], pg.PlotDataItem] = {}
+        self.columns: list[str] = []                       # features, in arrival order
+        self.plots: dict[tuple[str, str], pg.PlotItem] = {}  # (feature, group) -> plot
+        self.curves: dict[tuple[str, str], pg.PlotDataItem] = {}
         self.t: dict[tuple[str, str], deque] = {}
         self.y: dict[tuple[str, str], deque] = {}
-        self.llegadas: dict[str, deque] = {}                # feature -> tiempos, para la tasa
-        self.ultimo: dict[tuple[str, str], float] = {}
+        self.arrivals: dict[str, deque] = {}                # feature -> times, for the rate
+        self.last: dict[tuple[str, str], float] = {}
         self.plot_ref: pg.PlotItem | None = None
-        self.pausado = False
-        self.t_cero = time.perf_counter()
+        self.paused = False
+        self.t_zero = time.perf_counter()
 
-    # -------------------------------------------------------------- estructura
-    def _plot(self, feat: str, grupo: str) -> pg.PlotItem:
-        clave = (feat, grupo)
-        if clave in self.plots:
-            return self.plots[clave]
-        if feat not in self.columnas:
-            self.columnas.append(feat)
-        col = self.columnas.index(feat)
-        fila = [g for g, _ in GRUPOS].index(grupo)
-        p = self.glw.addPlot(row=fila, col=col, title=f"{feat} — {grupo}")
+    # -------------------------------------------------------------- layout
+    def _plot(self, feat: str, group: str) -> pg.PlotItem:
+        key = (feat, group)
+        if key in self.plots:
+            return self.plots[key]
+        if feat not in self.columns:
+            self.columns.append(feat)
+        col = self.columns.index(feat)
+        row = [g for g, _ in GROUPS].index(group)
+        p = self.glw.addPlot(row=row, col=col, title=f"{feat} — {group}")
         p.showGrid(x=True, y=True, alpha=0.3)
-        p.setLabel("left", dict(GRUPOS)[grupo])
-        p.setLabel("bottom", "t [s] (0 = ahora)")
+        p.setLabel("left", dict(GROUPS)[group])
+        p.setLabel("bottom", "t [s] (0 = now)")
         p.addLegend(offset=(5, 5))
-        p.setXRange(-self.ventana_s, 0, padding=0)
+        p.setXRange(-self.window_s, 0, padding=0)
         p.setMouseEnabled(x=False, y=True)
         if self.plot_ref is None:
             self.plot_ref = p
         else:
             p.setXLink(self.plot_ref)
-        self.plots[clave] = p
+        self.plots[key] = p
         return p
 
-    def _curva(self, feat: str, senal: str) -> pg.PlotDataItem:
-        clave = (feat, senal)
-        if clave not in self.curvas:
-            p = self._plot(feat, grupo_de(senal))
-            eje = senal[-1]
-            if grupo_de(senal) != "otras" and eje in COLORES:
-                color = COLORES[eje]
+    def _curve(self, feat: str, signal: str) -> pg.PlotDataItem:
+        key = (feat, signal)
+        if key not in self.curves:
+            p = self._plot(feat, group_of(signal))
+            axis = signal[-1]
+            if group_of(signal) != "other" and axis in COLORS:
+                color = COLORS[axis]
             else:
-                color = PALETA_EXTRA[len(p.listDataItems()) % len(PALETA_EXTRA)]
-            self.curvas[clave] = p.plot(name=senal, pen=pg.mkPen(color, width=2))
-            self.t[clave] = deque()
-            self.y[clave] = deque()
-        return self.curvas[clave]
+                color = EXTRA_PALETTE[len(p.listDataItems()) % len(EXTRA_PALETTE)]
+            self.curves[key] = p.plot(name=signal, pen=pg.mkPen(color, width=2))
+            self.t[key] = deque()
+            self.y[key] = deque()
+        return self.curves[key]
 
-    # -------------------------------------------------------------- datos
-    def agregar(self, t: float, valores: dict[tuple[str, str], float]) -> None:
-        for (feat, senal), v in valores.items():
-            self._curva(feat, senal)
-            self.t[(feat, senal)].append(t)
-            self.y[(feat, senal)].append(v)
-            self.ultimo[(feat, senal)] = v
-        for feat in {f for f, _ in valores}:
-            self.llegadas.setdefault(feat, deque()).append(t)
+    # -------------------------------------------------------------- data
+    def add(self, t: float, values: dict[tuple[str, str], float]) -> None:
+        for (feat, signal), v in values.items():
+            self._curve(feat, signal)
+            self.t[(feat, signal)].append(t)
+            self.y[(feat, signal)].append(v)
+            self.last[(feat, signal)] = v
+        for feat in {f for f, _ in values}:
+            self.arrivals.setdefault(feat, deque()).append(t)
 
-    def refrescar(self) -> None:
-        ahora = time.perf_counter()
-        limite = ahora - self.ventana_s - 1.0
-        for clave, curva in self.curvas.items():
-            ts, ys = self.t[clave], self.y[clave]
-            while ts and ts[0] < limite:
+    def refresh(self) -> None:
+        now = time.perf_counter()
+        limit = now - self.window_s - 1.0
+        for key, curve in self.curves.items():
+            ts, ys = self.t[key], self.y[key]
+            while ts and ts[0] < limit:
                 ts.popleft()
                 ys.popleft()
-            if not self.pausado and ts:
-                curva.setData(np.fromiter(ts, float, len(ts)) - ahora,
+            if not self.paused and ts:
+                curve.setData(np.fromiter(ts, float, len(ts)) - now,
                               np.fromiter(ys, float, len(ys)))
-        partes = []
-        for feat in self.columnas:
-            ll = self.llegadas.get(feat, deque())
-            while ll and ll[0] < ahora - 2.0:
+        parts = []
+        for feat in self.columns:
+            ll = self.arrivals.get(feat, deque())
+            while ll and ll[0] < now - 2.0:
                 ll.popleft()
-            tasa = len(ll) / 2.0
-            silencio = ahora - ll[-1] if ll else float("inf")
-            aviso = "  SIN DATOS" if silencio > 1.0 else ""
-            partes.append(f"{feat}: {tasa:5.1f} Hz{aviso}")
-        if partes:
-            pausa = "   [PAUSA]" if self.pausado else ""
-            self.estado.setText("   |   ".join(partes) + pausa)
+            rate = len(ll) / 2.0
+            silence = now - ll[-1] if ll else float("inf")
+            warn = "  NO DATA" if silence > 1.0 else ""
+            parts.append(f"{feat}: {rate:5.1f} Hz{warn}")
+        if parts:
+            pause = "   [PAUSED]" if self.paused else ""
+            self.status.setText("   |   ".join(parts) + pause)
 
-    def keyPressEvent(self, ev) -> None:  # nombre fijado por la API de Qt
+    def keyPressEvent(self, ev) -> None:  # name fixed by Qt's API
         if ev.key() == QtCore.Qt.Key_Space:
-            self.pausado = not self.pausado
+            self.paused = not self.paused
         elif ev.key() == QtCore.Qt.Key_R:
             for p in self.plots.values():
                 p.enableAutoRange(axis="y")
@@ -274,57 +266,57 @@ class Plotter(QtWidgets.QMainWindow):
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--port", help="p. ej. COM6 (por defecto: el primer Teensy conectado)")
+    ap.add_argument("--port", help="e.g. COM6 (default: the first Teensy connected)")
     ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("--ventana", type=float, default=10.0, help="segundos visibles (10)")
+    ap.add_argument("--window", type=float, default=10.0, help="seconds shown (10)")
     ap.add_argument("--features", nargs="+", default=["IMU_0", "IMU_1", "FSR"],
-                    help="features a pedir con S_F (IMU_0 IMU_1 FSR)")
-    ap.add_argument("--no-configurar", action="store_true",
-                    help="no mandar S_MODE/S_F/S_ON; solo escuchar")
+                    help="features to request with S_F (IMU_0 IMU_1 FSR)")
+    ap.add_argument("--no-configure", action="store_true",
+                    help="do not send S_MODE/S_F/S_ON; only listen")
     args = ap.parse_args(argv)
 
-    puerto_nombre = args.port or autodetectar_puerto()
-    if puerto_nombre is None:
-        print("No encontré un Teensy (VID 0x16C0). Pasa --port COMx.", file=sys.stderr)
+    port_name = args.port or autodetect_port()
+    if port_name is None:
+        print("No Teensy found (VID 0x16C0). Pass --port COMx.", file=sys.stderr)
         return 1
     try:
-        puerto = serial.Serial(puerto_nombre, args.baud, timeout=0.2)
+        port = serial.Serial(port_name, args.baud, timeout=0.2)
     except serial.SerialException as e:
-        print(f"No pude abrir {puerto_nombre}: {e}\n"
-              "¿Está abierto en otro monitor serie? Ciérralo y reintenta.", file=sys.stderr)
+        print(f"Could not open {port_name}: {e}\n"
+              "Is it open in another serial monitor? Close it and retry.", file=sys.stderr)
         return 1
 
     app = pg.mkQApp("ErisMPUFSR plotter")
     pg.setConfigOptions(antialias=True)
-    ventana = Plotter(args.ventana, f"ErisMPUFSR — {puerto_nombre}")
-    cola: queue.SimpleQueue = queue.SimpleQueue()
-    lector = Lector(puerto, cola, None if args.no_configurar else args.features)
+    window = Plotter(args.window, f"ErisMPUFSR — {port_name}")
+    q: queue.SimpleQueue = queue.SimpleQueue()
+    reader = Reader(port, q, None if args.no_configure else args.features)
 
-    def drenar() -> None:
+    def drain() -> None:
         while True:
             try:
-                item = cola.get_nowait()
+                item = q.get_nowait()
             except queue.Empty:
                 break
             if item is None:
-                ventana.estado.setText(f"Se perdió el puerto {puerto_nombre}")
+                window.status.setText(f"Lost port {port_name}")
                 timer.stop()
                 return
-            ventana.agregar(*item)
-        ventana.refrescar()
+            window.add(*item)
+        window.refresh()
 
     timer = QtCore.QTimer()
-    timer.timeout.connect(drenar)
+    timer.timeout.connect(drain)
     timer.start(33)                 # ~30 fps
 
-    lector.start()
-    ventana.show()
+    reader.start()
+    window.show()
     try:
         return app.exec_()
     finally:
-        lector.vivo = False
-        lector.join(timeout=1.0)
-        puerto.close()
+        reader.vivo = False
+        reader.join(timeout=1.0)
+        port.close()
 
 
 if __name__ == "__main__":

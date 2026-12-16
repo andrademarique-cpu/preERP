@@ -1,20 +1,6 @@
-"""Del estado del filtro a la posicion de un sitio, con su covarianza entera.
+"""From filter state to a site's position, with its full covariance.
 
-Levantado de `site_position_cov` en `scripts/make_golden_run.py` en la fase P8
-de ADR-0002, con el cuerpo intacto y anotaciones de tipo agregadas. El nombre
-cambio a `propagate_to_site` porque es el que ADR-0002 4.1 le reserva; la
-funcion es la misma y `test_analysis.py` lo comprueba contra una copia textual.
-
-Este modulo toca mujoco a traves de `erp.sim.mujoco`, nunca la API directa: la
-regla de que `erp.sim.mujoco` es el unico que llama `mj.*` para la dinamica vale
-igual para un consumidor de solo lectura.
-
-Una sola desviacion respecto del original, y es forzada: ruff B905 exige
-`strict=` explicito en `zip`, regla que el script nunca vio porque CI no lintea
-`scripts/`. Se puso `strict=True`, que es la semantica correcta -- `XH` y `PP`
-salen de la misma corrida y una diferencia de largo es un bug, no algo que haya
-que truncar en silencio. Sobre entradas del mismo largo, que es el caso de la
-corrida congelada, no cambia ningun numero.
+Touches mujoco only through ``erp.sim.mujoco``, never the API directly.
 """
 
 from __future__ import annotations
@@ -36,25 +22,18 @@ def propagate_to_site(
     data: Any,
     rows: IntArray,
 ) -> tuple[Array, Array]:
-    """Posicion de un sensor `framepos` y su covarianza, propagada desde el estado.
+    """Position of a ``framepos`` sensor and its covariance, propagated from the state.
 
-    p = h(x)[rows],   Sigma_p = H P H^T   con   H = dh/dx [rows]   (3 x nx)
+    p = h(x)[rows],   Sigma_p = H P H^T   with   H = dh/dx [rows]   (3 x nx)
 
-    Covarianza COMPLETA, no sqrt(diag(P)) junta por junta: el efector depende de
-    las tres juntas a la vez y las correlaciones que el filtro tiene entre ellas
-    cambian la banda. H es la misma diferencia finita que usa el filtro; su
-    bloque de q coincide con mj_jacSite a 3e-8.
+    FULL covariance, not sqrt(diag(P)) per joint: the effector depends on all
+    three joints at once, and the filter's correlations between them change
+    the band. Over the golden run the error ellipsoid's major axis sits a median
+    24.9 degrees (max 45.0) off the nearest world axis, so per-axis sigmas
+    understate the worst direction by a median 9.6% and up to 39.7%. For the
+    per-axis band use ``np.sqrt(np.einsum("nii->ni", C))``; an ellipse needs C.
 
-    Que la covarianza salga entera y no achatada a su diagonal no es prolijidad.
-    Medido sobre la corrida congelada: el eje mayor del elipsoide de error del
-    efector esta a una mediana de 24.9 grados (maximo 45.0) del eje del mundo mas
-    cercano, asi que los sigmas por eje subestiman la peor direccion una mediana
-    de 9.6% y hasta 39.7%. Quien solo necesite la banda por eje que haga
-    `np.sqrt(np.einsum("nii->ni", C))`; el que dibuje una elipse necesita C.
-
-    Unidades: `p` en m, marco mundo; `C` en m^2.
-
-    -> p (N, 3) m, marco mundo;  C (N, 3, 3) m^2
+    -> p (N, 3) m, world frame;  C (N, 3, 3) m^2
     """
     u = np.zeros(model.nu)
     p = np.empty((len(XH), 3))

@@ -37,3 +37,4 @@ MUJOCO_LOG.TXT
 # is promoted to data/raw/ by hand -- and data/raw/ feeds the golden check, so
 # that is a deliberate act (see CLAUDE.md, "If the golden check goes red").
 data/sessions/
+data/sessions_backup*/

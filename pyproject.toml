@@ -52,8 +52,7 @@ viz = [
 # The interactive demo (scripts/demo_teleop.py) only. Separate from [viz] because
 # it is a different backend for a different job, not more of the same: matplotlib
 # redraws a whole figure and cannot hold a 30 Hz strip, which makes the viewer
-# stutter in a way that reads as a physics problem. pyqtgraph was a dependency
-# here once, for a finger viewer that no longer exists (see the [app] note below).
+# stutter in a way that reads as a physics problem.
 # Nothing in erp/ imports it at package scope -- erp/viz/__init__.py withholds
 # erp.viz.live -- so a tree without it imports and tests clean.
 live = [
@@ -63,8 +62,7 @@ live = [
 # Device access, needed only to talk to real hardware. pyserial is imported
 # lazily inside SerialIMUSensor._open, and pymycobot only by the arm driver in
 # notebooks/mypalletizer260EKF.ipynb, so the package and its tests import
-# cleanly without either. pyqtgraph/PyQt5 used to be here for
-# scripts/finger_viewer.py, which no longer exists.
+# cleanly without either.
 app = [
     "pyserial",
     "pymycobot",

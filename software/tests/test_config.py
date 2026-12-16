@@ -242,8 +242,8 @@ def test_a_missing_key_names_its_full_path(tmp_path: Path, raw_yaml: Any) -> Non
 
 
 def test_an_unknown_sensor_key_lists_what_is_there(tmp_path: Path, raw_yaml: Any) -> None:
-    with pytest.raises(ConfigError, match=r"sensors\.finger_imu: missing \(have"):
-        load_config(_write(tmp_path, raw_yaml), imu_key="finger_imu")
+    with pytest.raises(ConfigError, match=r"sensors\.other_imu: missing \(have"):
+        load_config(_write(tmp_path, raw_yaml), imu_key="other_imu")
 
 
 def test_a_missing_file_is_not_a_config_error(tmp_path: Path) -> None:
@@ -251,13 +251,9 @@ def test_a_missing_file_is_not_a_config_error(tmp_path: Path) -> None:
         load_config(tmp_path / "nope.yaml")
 
 
-def test_the_stripped_finger_sections_are_gone(raw_yaml: Any) -> None:
-    """P7 removed them; ADR-0001 appendix A is where their values went.
-
-    Asserted rather than assumed because "strip the dead sections" is half the
-    phase, and a half-applied strip leaves the file looking authoritative about
-    a stack that no longer exists.
-    """
+def test_the_config_describes_the_arm_only(raw_yaml: Any) -> None:
+    """No dead sections: a stale block would look authoritative about a stack
+    that no longer exists."""
     assert "joints" not in raw_yaml
     assert "estimators" not in raw_yaml
     assert set(raw_yaml["sensors"]) == {"palletizer_imu"}

@@ -1,5 +1,4 @@
-# software/src/erp/estimators/ekf.py
-"""EKF sobre `DiscreteDynamics`. Update en forma de Joseph. CIEGO al control."""
+"""EKF over ``DiscreteDynamics``. Joseph-form update. BLIND to the control."""
 
 from __future__ import annotations
 
@@ -14,51 +13,45 @@ __all__ = ["EKF"]
 
 
 class EKF:
-    """EKF con f/F/h/H de una `DiscreteDynamics`. Joseph. CIEGO al control.
+    """EKF with f/F/h/H from a ``DiscreteDynamics``. Joseph form. BLIND to the control.
 
-    YA NO TIENE UN MjModel ADENTRO. Habla con el protocolo de `erp.models.base`,
-    asi que el mismo filtro corre sobre MuJoCo (`erp.sim.dynamics`) o sobre una
-    dinamica lineal (`erp.models.linear`). Eso ultimo no es un adorno: es lo que
-    permite compararlo contra un KF con solucion cerrada, que es la unica
-    evidencia real de que la aritmetica esta bien.
+    It holds no ``MjModel``: it talks to the ``erp.models.base`` protocol, so the
+    same filter runs over MuJoCo (``erp.sim.dynamics``) or over linear dynamics
+    (``erp.models.linear``). The latter is what allows comparing it against a
+    closed-form Kalman filter, the real evidence that the arithmetic is right.
 
-    CIEGO, Y ASI SE QUEDA -- decision del proyecto, no un estado transitorio.
-    `self.u_blind` es el UNICO ctrl que escribe: se aloca una vez, en cero, y va
-    a `step` y a `observe` por igual, asi que las dos dependen solo del estado.
-    Ningun metodo toma un parametro `u`, y eso es la garantia: no es que no se
-    le pase control, es que no hay por donde. Un test lo verifica por firma.
-
-    Que eso sea sano depende enteramente del modelo que se le da: el modelo
-    ciego deja la activacion como random walk -- que es lo que el filtro estima
-    en lugar del comando que nunca recibe -- mientras que el modelo de planta la
-    decae a cero. La planta genera la verdad; nunca es sobre la que corre el
-    filtro.
+    BLIND, PERMANENTLY (a project decision). ``self.u_blind`` is the ONLY control
+    it ever writes: allocated once, at zero, and passed to both ``step`` and
+    ``observe``. No method takes a ``u`` parameter; the guarantee is that there
+    is nowhere to put a control, and a test asserts it by signature. Whether
+    that is sound depends on the model: the blind model turns the activation
+    into a random walk (estimated in place of the command), whereas the plant
+    model decays it to zero. The plant generates truth; the filter never runs
+    on it.
 
     Parameters
     ----------
-    x0: (nx,)        estado inicial
-    P0: (nx, nx)     covarianza inicial
-    Q:  (nx, nx)     ruido de proceso, valido al `dyn.dt` con que se armo
-    R:  (nz, nz)     ruido de medicion sobre la observacion COMPLETA. Es el
-                     valor por defecto: `update` acepta una `R` por medicion y
-                     la prefiere si se la dan.
-    dyn:             la dinamica. `MujocoDynamics` o `LinearDynamics`.
+    x0: (nx,)        initial state
+    P0: (nx, nx)     initial covariance
+    Q:  (nx, nx)     process noise, valid at the ``dyn.dt`` it was built for
+    R:  (nz, nz)     measurement noise over the FULL observation; the default
+                     when ``update`` is not given a per-measurement ``R``.
+    dyn:             the dynamics, ``MujocoDynamics`` or ``LinearDynamics``.
 
     Attributes
     ----------
     huber: float | None
-        None (por defecto): el update de siempre, bit a bit. Un k > 0: un canal
-        cuya innovacion pasa de k desvios de SU PROPIA S (`H P H^T + R`, la
-        diagonal) entra con su `R` inflada hasta quedar justo a k desvios
-        (Huber). No descarta el canal: lo pesa menos, y solo en ese update.
-        Por que existe (medido 2026-12-14, sesion `20261214-163650` del brazo
-        real): un pico del gyro fuera del plano del brazo, -1.54 rad/s contra
-        un sigma nominal de 0.005, entro como 300 sigmas y un solo update corrio
-        link1 20 grados. Despues el filtro no volvio: con la activacion incierta
-        los acelerometros no anclan la gravedad. Rehecho con k = 3: error de
-        juntas 7.85 -> 2.74 deg RMS, maximo 28 -> 8.1 deg, NIS mediana 17.1 ->
-        16.8. Con k el NIS que devuelve `update` es el del update APLICADO, con
-        la `R` inflada; `n_robustos` cuenta los canales inflados.
+        None (default): the plain update, bit for bit. With k > 0, a channel
+        whose innovation exceeds k sigma of ITS OWN S (diagonal of
+        ``H P H^T + R``) enters with its ``R`` inflated to exactly k sigma
+        (Huber): down-weighted, not discarded, for that update only. Why
+        (measured 2026-12-14, real session ``20261214-163650``): one off-plane
+        gyro spike, -1.54 rad/s against a nominal sigma of 0.005, entered as
+        300 sigma and one update threw link1 20 degrees; with the activation
+        uncertain the accelerometers could not pull it back. Replayed with
+        k = 3: joint error 7.85 -> 2.74 deg RMS, max 28 -> 8.1 deg. With k the
+        NIS returned by ``update`` is that of the APPLIED update (inflated
+        ``R``); ``n_robust`` counts the inflated channels.
     """
 
     def __init__(
@@ -75,18 +68,17 @@ class EKF:
         self.R: Array = np.asarray(R, dtype=np.float64)
         self.dyn = dyn
         if self.x.size != dyn.nx:
-            raise ValueError(f"x0 tiene {self.x.size} elementos, la dinamica pide {dyn.nx}")
-        # El unico ctrl que ve el filtro. Alocado una vez, en cero, para siempre.
+            raise ValueError(f"x0 has {self.x.size} elements, the dynamics expects {dyn.nx}")
+        # The only control the filter ever sees. Allocated once, at zero, forever.
         self.u_blind: Array = np.zeros(dyn.nu)
         self.huber: float | None = None
-        self.n_robustos = 0
+        self.n_robust = 0
 
     def predict(self) -> None:
-        """t_k -> t_{k+1}, un paso de `dyn.dt`.
+        """t_k -> t_{k+1}, one step of ``dyn.dt``.
 
-        `F` sale del MISMO punto que `x_next`, que es el x de ANTES del paso.
-        Por eso vienen juntas del `step`: pedirlas por separado deja abierta la
-        posibilidad de evaluarlas en x distintos, y ese bug no se ve.
+        ``F`` comes from the SAME point as ``x_next`` (the x before the step),
+        which is why both come from a single ``step`` call.
         """
         x_next, F = self.dyn.step(self.x, self.u_blind)
         self.x = x_next
@@ -98,23 +90,17 @@ class EKF:
         rows: npt.ArrayLike,
         R: npt.ArrayLike | None = None,
     ) -> tuple[Array, float]:
-        """Corrige con los canales `rows` de `z` (observacion COMPLETA).
+        """Correct with channels ``rows`` of ``z`` (the FULL observation).
 
-        -> `(innovacion, NIS)`.
+        -> ``(innovation, NIS)``.
 
-        `solve` y no `inv`: S se pone mal condicionada cuando el brazo se
-        estira. Joseph y no `(I-KH)P`: sobrevive el redondeo que la forma corta
-        no.
+        ``solve``, not ``inv``: S becomes badly conditioned as the arm stretches.
+        Joseph, not ``(I-KH)P``: it survives round-off the short form does not.
 
-        `R` cierra el callejon sin salida de ADR-0002 3.2. Hasta P4 la
-        `Measurement` cargaba una `R` que el filtro nunca miraba, asi que
-        `SerialIMUSensor.calibrate()` no cambiaba absolutamente nada del
-        resultado. Ahora quien llama puede pasar la `R` (k, k) de la medicion;
-        sin ella se usa el bloque `self.R[rows, rows]`, que es lo que se hacia
-        siempre. Hoy los dos caminos dan el mismo numero -- el `R` del sensor se
-        construye como ese mismo bloque -- y eso es a proposito: la fase mueve
-        el cableado sin mover la corrida congelada. Empieza a importar en P6,
-        cuando `calibrate()` corra sobre el brazo de verdad.
+        ``R`` is the measurement's own (k, k) noise; without it the block
+        ``self.R[rows, rows]`` is used. Today both give the same number, since
+        the sensor's ``R`` is built as that same block; they diverge once
+        ``SerialIMUSensor.calibrate()`` runs on the arm.
         """
         rows_i = np.asarray(rows, dtype=np.intp)
         z_arr = np.asarray(z, dtype=np.float64)
@@ -124,40 +110,39 @@ class EKF:
         R_k = self.R[np.ix_(rows_i, rows_i)] if R is None else np.asarray(R, dtype=np.float64)
         if R_k.shape != (rows_i.size, rows_i.size):
             raise ValueError(
-                f"R tiene que ser ({rows_i.size}, {rows_i.size}) para estas rows, "
-                f"es {R_k.shape}"
+                f"R must be ({rows_i.size}, {rows_i.size}) for these rows, "
+                f"got {R_k.shape}"
             )
         if self.huber is not None:
-            R_k = self._robustecer(y, H, R_k, self.huber)
-        return y, self._corregir(y, H, R_k)
+            R_k = self._robustify(y, H, R_k, self.huber)
+        return y, self._correct(y, H, R_k)
 
-    def _robustecer(self, y: Array, H: Array, R_k: Array, k: float) -> Array:
-        """`R_k` con los canales de mas de `huber` desvios inflados (Huber).
+    def _robustify(self, y: Array, H: Array, R_k: Array, k: float) -> Array:
+        """``R_k`` with the channels beyond ``huber`` sigma inflated (Huber).
 
-        Se mide cada canal contra la diagonal de S, no contra R sola: un canal
-        que el filtro ya sabe incierto (el gyro de un eslabon que se mueve, con
-        la velocidad mal conocida) no es un outlier por tener una innovacion
-        grande. Al inflado, `S_ii` pasa a valer `(y_i / k)^2`.
+        Each channel is measured against the diagonal of S, not R alone: a
+        channel the filter already knows is uncertain (the gyro of a moving link
+        with a poorly known velocity) is not an outlier for having a large
+        innovation. After inflation, ``S_ii`` equals ``(y_i / k)^2``.
         """
         if not k > 0.0:
-            raise ValueError(f"huber tiene que ser > 0 o None, es {k}")
+            raise ValueError(f"huber must be > 0 or None, got {k}")
         S_diag = np.einsum("ij,jk,ik->i", H, self.P, H) + np.diag(R_k)
-        fuera = np.abs(y) > k * np.sqrt(S_diag)
-        if not fuera.any():
+        outside = np.abs(y) > k * np.sqrt(S_diag)
+        if not outside.any():
             return R_k
         R_k = R_k.copy()
-        i = np.flatnonzero(fuera)
+        i = np.flatnonzero(outside)
         R_k[i, i] += (y[i] / k) ** 2 - S_diag[i]
-        self.n_robustos += int(i.size)
+        self.n_robust += int(i.size)
         return R_k
 
-    def _corregir(self, y: Array, H: Array, R_k: Array) -> float:
-        """La correccion en si, con la innovacion `y` (k,) ya formada. -> NIS.
+    def _correct(self, y: Array, H: Array, R_k: Array) -> float:
+        """The correction itself, with the innovation ``y`` (k,) already formed. -> NIS.
 
-        Separada de `update` para que otras mediciones (el contacto de
-        `EKFFSR`) usen la MISMA aritmetica -- Joseph, `solve`, `make_spd` -- y
-        no una copia que despues diverja. Mover el cuerpo aca no cambia un solo
-        numero: lo garantiza `make_golden_run.py --check` a rtol=1e-12.
+        Split out of ``update`` so other measurements (``EKFFSR``'s contact)
+        reuse the SAME arithmetic (Joseph, ``solve``, ``make_spd``) instead of a
+        copy that later drifts. The golden check pins it at rtol=1e-12.
         """
         S = make_spd(H @ self.P @ H.T + R_k)
         K = np.linalg.solve(S, H @ self.P).T  # = P H^T S^-1

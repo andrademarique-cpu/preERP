@@ -267,13 +267,13 @@ def test_omitting_R_reproduces_the_pre_p4_behaviour() -> None:
 def test_a_wrongly_shaped_R_is_refused() -> None:
     dyn = LinearDynamics(np.eye(2), C=np.eye(2))
     ekf = EKF(np.zeros(2), np.eye(2), np.eye(2) * 0.01, np.eye(2), dyn)
-    with pytest.raises(ValueError, match=r"R tiene que ser \(1, 1\)"):
+    with pytest.raises(ValueError, match=r"R must be \(1, 1\)"):
         ekf.update(np.array([1.0, 0.0]), np.array([0]), R=np.eye(2))
 
 
 def test_a_state_of_the_wrong_size_is_refused() -> None:
     dyn = LinearDynamics(np.eye(3), C=np.eye(3))
-    with pytest.raises(ValueError, match="la dinamica pide 3"):
+    with pytest.raises(ValueError, match="the dynamics expects 3"):
         EKF(np.zeros(2), np.eye(2), np.eye(2), np.eye(2), dyn)
 
 
@@ -293,7 +293,7 @@ def test_huber_leaves_an_inlier_update_bit_identical(constant_velocity) -> None:
     robust.huber = 100.0     # no channel of this run is anywhere near 100 sigma
     _warm(plain, zs, n=len(zs))
     _warm(robust, zs, n=len(zs))
-    assert robust.n_robustos == 0
+    assert robust.n_robust == 0
     np.testing.assert_array_equal(robust.x, plain.x)
     np.testing.assert_array_equal(robust.P, plain.P)
 
@@ -318,7 +318,7 @@ def test_huber_bounds_the_step_of_a_spike(constant_velocity) -> None:
     # Scalar case, worked out: the inflated S is (y/k)^2, so the step is
     # P00 k^2 / |y| < P00 k / sqrt(S) <= k sqrt(P00).
     assert step_robust <= k * np.sqrt(p00)
-    assert robust.n_robustos == 1
+    assert robust.n_robust == 1
     # Broken variant: the plain update takes the full 50 sigma at face value.
     # Its step is P00 y / S against the robust P00 k^2 / y, so the ratio is
     # (y / (k sqrt(S)))^2 = (50/3)^2 = 277.8, exactly.

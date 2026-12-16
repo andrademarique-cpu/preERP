@@ -1,9 +1,7 @@
 """Online and offline fusion: the layer that turns timestamps into filter steps.
 
-Empty until P5. The package the old ``FusionEngine`` occupied was deleted in
-``1987f00`` along with the finger stack; nothing of it survives here, and the
-``InputHistory`` / event-timeline design it came with is **not** the current
-plan -- see ADR-0002 4.7 before assuming otherwise.
+The old ``FusionEngine`` / ``InputHistory`` event-timeline design is **not**
+the plan here -- see ADR-0002 before assuming otherwise.
 
 One rule this package exists to hold: it does not import :mod:`erp.sensors` or
 :mod:`erp.robot`. :meth:`~erp.fusion.runner.FilterRunner.ingest` takes a

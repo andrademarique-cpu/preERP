@@ -165,12 +165,12 @@ def test_repr_names_the_dimensions(dyn: MujocoDynamics) -> None:
 
 # ------------------------------------- the gravity-only accelerometer
 #
-# `acelerometro="gravedad"` predicts an accelerometer from gravity and the
+# `accelerometer="gravity"` predicts an accelerometer from gravity and the
 # velocity terms only (qacc := 0). It exists because the full prediction reads
 # mj_forward's instantaneous qacc, which on this arm is ~100x more sensitive to
 # a tiny state offset than gravity is to the pose: the filter then explains a
 # 1-sigma static residual with a phantom acceleration and settles ~4 degrees
-# off in J2/J3 (session 20261215-184753; see `observe_gravedad_with_jacobian`).
+# off in J2/J3 (session 20261215-184753; see `observe_gravity_with_jacobian`).
 
 SIG_ACC, SIG_GYRO = 0.05, 0.005
 P0_DIAG = np.array([np.deg2rad(1.0) ** 2] * 4 + [np.deg2rad(5.0) ** 2] * 4
@@ -188,7 +188,7 @@ def _at_rest(q_deg) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def dyn_g(blind) -> MujocoDynamics:
-    return MujocoDynamics(*blind, acelerometro="gravedad")
+    return MujocoDynamics(*blind, accelerometer="gravity")
 
 
 @pytest.mark.parametrize("q_deg", [(0.0, 0.0, 0.0), (3.0, 14.76, -0.08), (-30.0, 50.0, 20.0)])
@@ -258,13 +258,13 @@ def test_the_full_accelerometer_has_a_wrong_fixed_point(dyn, blind) -> None:
 
 
 def test_an_unknown_accelerometer_is_refused(blind) -> None:
-    with pytest.raises(ValueError, match="acelerometro"):
-        MujocoDynamics(*blind, acelerometro="gravity")
+    with pytest.raises(ValueError, match="accelerometer"):
+        MujocoDynamics(*blind, accelerometer="gravity-ish")
 
 
-def test_explicit_completo_is_the_default_bit_for_bit(dyn, blind, x_rest) -> None:
-    explicit = MujocoDynamics(*blind, acelerometro="completo")
+def test_explicit_full_is_the_default_bit_for_bit(dyn, blind, x_rest) -> None:
+    explicit = MujocoDynamics(*blind, accelerometer="full")
     u = np.zeros(explicit.nu)
     for a, b in zip(explicit.observe(x_rest, u), dyn.observe(x_rest, u), strict=True):
         assert np.array_equal(a, b)
-    assert "acelerometro=completo" in repr(explicit)
+    assert "accelerometer=full" in repr(explicit)

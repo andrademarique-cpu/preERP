@@ -1,3 +1,10 @@
+<!-- MyPalletizer260 with the FSR adapter: a cylinder plus a `fsr_tip` dome over a
+     <touch> pad; the `effector` site is at the dome.
+
+     This is a full COPY of MyPalletizer260.xml, not a wrapper, because an
+     <include> cannot add geoms inside an included body. Any change to the base
+     (limits, damping, keyframe) must be repeated here by hand; test_plant.py
+     steps both and catches a desync. -->
 <mujoco model="freshfile_mujoco">
     <compiler angle="radian" />
 
@@ -5,7 +12,7 @@
         <mesh scale="0.001 0.001 0.001" />
         <geom contype="0" conaffinity="0" />
         <include file="../axis_xyz.xml" />
-        <include file="../contacto.xml" />
+        <include file="../contact.xml" />
     </default>
 
     <custom>
@@ -66,21 +73,21 @@
                             <inertial mass="0.0495256" pos="-0.000000054 -0.003980175 -0.025138034" fullinertia="2.29199e-5 1.77687e-5 1.66803e-5 0 0 6.86140e-7" />
                             <geom name="ee_collider" type="cylinder"
                                   fromto="0 0 0 0 0.003 -.05" size="0.018"
-                                  mass="0" contype="2" conaffinity="1" class="herramienta"
+                                  mass="0" contype="2" conaffinity="1" class="tool"
                                   rgba="0.95 0.35 0.10 0.55" group="3" />
                             
                             <body name="fsr" pos="0 0.003 -0.05">
                                 <geom name="fsr_cyl" type="cylinder" fromto="0 0 0  0 0 -0.0186" size="0.0165"
                                       mass="0" contype="2" conaffinity="1" rgba="0.20 0.20 0.22 1"
-                                      class="herramienta" />
+                                      class="tool" />
                                 <geom name="fsr_tip" type="sphere" pos="0 0 -0.0186" size="0.0165"
                                       mass="0" contype="2" conaffinity="1" rgba="0.20 0.20 0.22 1"
-                                      class="herramienta" />
+                                      class="tool" />
 
                                 <site name="fsr_pad" type="sphere" pos="0 0 -0.0186" size="0.0165" rgba="1 0 0 0.2" />
 
-                                <frame name="efector_frame" pos="0 0 -0.0351" quat="1 0 0 0">
-                                    <site name="efector" />
+                                <frame name="effector_frame" pos="0 0 -0.0351" quat="1 0 0 0">
+                                    <site name="effector" />
                                     <geom class="axis_o" />
                                     <geom class="axis_x" /> <geom class="axis_x_tip" />
                                     <geom class="axis_y" /> <geom class="axis_y_tip" />
@@ -105,18 +112,18 @@
         <accelerometer name="link2_acc" site="link2_site" />
         <gyro name="link1_gyro" site="link1_site" />
         <gyro name="link2_gyro" site="link2_site" />
-        <framepos name="efector_pos" objtype="site" objname="efector" />
+        <framepos name="effector_pos" objtype="site" objname="effector" />
         <touch name="fsr_force" site="fsr_pad" />
     </sensor>
 
     <equality>
-        <tendon name="mantener_vertical" tendon1="acople_paletizador"
+        <tendon name="keep_vertical" tendon1="palletizer_coupling"
                 polycoef="1.5707963 1 0 0 0"
                 solref="0.004 1" solimp="0.99 0.9999 0.001 0.5 2"/>
     </equality>
 
     <tendon>
-        <fixed name="acople_paletizador">
+        <fixed name="palletizer_coupling">
             <joint joint="link1" coef="1"/>
             <joint joint="link2" coef="1"/>
             <joint joint="act" coef="1"/>

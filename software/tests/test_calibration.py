@@ -306,7 +306,7 @@ def _recorded_calibration(pipeline: ModuleType):
         pytest.skip("model or recorded log missing (Git-LFS checkout?)")
 
     model, data = load_model(model_path)
-    _, q_target, _ = sine_sweep(pipeline.AMPLITUDES_DEG, pipeline.PERIODO_S,
+    _, q_target, _ = sine_sweep(pipeline.AMPLITUDES_DEG, pipeline.PERIOD_S,
                                 model.opt.timestep)
     decoder = IMUDecoder(pipeline.IMU_KEYS, pipeline.IMU_LAYOUT, pipeline.IMU_AXIS_MAPS)
     rows = rows_of(model, *pipeline.IMU_LAYOUT)

@@ -49,7 +49,7 @@
 ///  The firmware streams V only (FSR.v_mv, millivolts) -- the raw measurement.
 ///  Resistance and force are computed on the host, so a wrong R_FIXED or a new
 ///  calibration never invalidates a recording. Same quantity and unit as the
-///  V_mV column of preERP/electronics/FSR/ensayo-fsr-*_celda1kg.csv, which was
+///  V_mV column of preERP/electronics/FSR/fsr-bench-*_cell1kg.csv, which was
 ///  measured with this same divider (10 kOhm, 3.3 V, FSR on the high side).
 ///
 ///  Ratiometric: the FSR is fed from the same 3.3 V the ADC uses as reference,
@@ -63,7 +63,7 @@
 #define FSR_COUNTS_FS ((1 << FSR_ADC_BITS) - 1)
 #define FSR_OVERSAMPLE 16          // analogRead()s averaged per sample
 // Same rate as the IMUs. The contact rate matters more than its noise for the
-// EKF (preERP CLAUDE.md, medir_penetracion.py: 20 Hz -> 10.97 mm, 60 Hz -> 0.80 mm).
+// EKF (preERP CLAUDE.md, measure_penetration.py: 20 Hz -> 10.97 mm, 60 Hz -> 0.80 mm).
 #define FSR_FREQUENCY_HZ 250
 #define FSR_TXBUFFERSIZE 10
 #define FSR_BASELINE_MS 2000       // FSRBASE: how long to sample the untouched sensor

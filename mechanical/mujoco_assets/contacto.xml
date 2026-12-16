@@ -1,5 +1,0 @@
-<mujocoinclude>
-    <default class="herramienta">
-        <geom priority="1" solref="-1.5e5 -542" solimp="0.95 0.99 0.001 0.5 2" />
-    </default>
-</mujocoinclude>

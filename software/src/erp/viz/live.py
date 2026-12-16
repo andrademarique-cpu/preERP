@@ -4,8 +4,6 @@ Why a second backend rather than reusing :mod:`erp.viz.figures`: matplotlib
 redraws the whole figure, and at a 30 Hz strip it does not keep up. The arm
 then stutters in the viewer -- because the render tick is waiting on the draw
 -- which looks like a physics or a filter problem and is neither.
-``pyproject.toml`` still carries a comment about pyqtgraph having been a
-dependency here once, for a finger viewer that no longer exists.
 
 **One variable per plot, three windows.** The first version put two IMU
 channels and three joints on shared axes, all joints in one colour, and the
@@ -69,9 +67,9 @@ CONTACT_ON = (0, 158, 115)
 CONTACT_OFF = (213, 94, 0)
 
 # Fixed limits of the contact window. Force: the plant's dome reads 24-32 N
-# resting on the floor under the servos (`scripts/medir_penetracion.py`), so
+# resting on the floor under the servos (`scripts/measure_penetration.py`), so
 # 0..40 N shows a press with room. Distance: the estimate has been measured up
-# to ~22 mm inside the floor with no FSR (`medir_penetracion.py`, piso/nada),
+# to ~22 mm inside the floor with no FSR (`measure_penetration.py`, floor/none),
 # and a jog lifts the tip a few cm, so -25..+40 mm.
 _FORCE_RANGE = (-2.0, 40.0)
 _DIST_RANGE_MM = (-25.0, 40.0)
@@ -167,7 +165,7 @@ class LivePlots:
             ``True`` (default) opens each strip as its own top-level window,
             tiled. ``False`` builds the same widgets hidden and unplaced, for a
             caller that puts them into a window of its own --
-            ``scripts/ventana_teleop.py`` docks them beside the 3D scene. Each
+            ``scripts/teleop_window.py`` docks them beside the 3D scene. Each
             widget's ``windowTitle`` is what that caller reads to name and
             arrange it, so the titles are part of this contract.
         """

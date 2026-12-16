@@ -1,161 +1,112 @@
-"""Teleop del MyPalletizer260 REAL: manejas el brazo y ves al EKF ciego seguirlo.
+"""Teleop of the REAL MyPalletizer260: drive the arm and watch the blind EKF follow.
 
-    python scripts/demo_teleop_real.py                              # ensayo: sin hardware
-    python scripts/demo_teleop_real.py --imu real                   # solo las IMUs (COM7)
+    python scripts/demo_teleop_real.py                              # dry run: no hardware
+    python scripts/demo_teleop_real.py --imu real                   # IMUs only (COM7)
     python scripts/demo_teleop_real.py --arm real --arm-port COM6 --imu real
-    python scripts/demo_teleop_real.py ... --plant-delay            # planta atrasada 0.395 s
-    python scripts/demo_teleop_real.py --prop fsr                   # + el FSR (ensayo: el <touch>)
-    python scripts/demo_teleop_real.py --prop fsr --imu real        # + el FSR real (FSR.v_mv)
-    python scripts/demo_teleop_real.py --prop fsr_escaleras ...     # mapa con las escaleras reales
-    python scripts/demo_teleop_real.py --prop fsr --sin-fsr ...     # falsificacion: mapa sin FSR
-    python scripts/demo_teleop_real.py ... --trayectoria barrido --prop fsr  # T0, sin contacto
-    python scripts/demo_teleop_real.py ... --prop fsr_escaleras \
-        --trayectoria data/processed/plan_escaleras.csv --repeticiones 3      # banco T1, escaleras
+    python scripts/demo_teleop_real.py ... --plant-delay            # plant delayed 0.395 s
+    python scripts/demo_teleop_real.py --prop fsr                   # + the FSR (dry: the <touch>)
+    python scripts/demo_teleop_real.py --prop fsr --imu real        # + the real FSR (FSR.v_mv)
+    python scripts/demo_teleop_real.py --prop fsr_stairs ...        # map with the real stairs
+    python scripts/demo_teleop_real.py --prop fsr --no-fsr ...      # falsification: map, no FSR
+    python scripts/demo_teleop_real.py ... --trajectory sweep --prop fsr     # T0, no contact
+    python scripts/demo_teleop_real.py ... --prop fsr_stairs \
+        --trajectory data/processed/stair_plan.csv --repetitions 3          # bench T1, stairs
 
-ES EL HERMANO DE `demo_teleop.py`, con la misma estructura -- un objeto de
-sesion, un tick de Qt a 60 Hz y UNA ventana (`demo_teleop.abrir_ventana`,
-`ventana_teleop.py`) con la escena 3D y el fantasma, `LivePlots` y el panel de
-control -- y otras fuentes para cada senal:
+THE SIBLING OF ``demo_teleop.py``, with the same structure (a session object, a
+60 Hz Qt tick and ONE window from ``demo_teleop.open_window``) and other sources
+for each signal:
 
-  planta     el modelo de planta SIN editar, integrado en tiempo real bajo la
-             CONSIGNA que se le manda al brazo. Es un MODELO DE LA CONSIGNA, no
-             la verdad: en hardware no hay verdad. Con `--plant-delay` la
-             consigna le llega atrasada `arm_lag_s` (0.395 s, medido).
-  medido     las IMUs reales (Teensy, `SerialIMUSensor`), decodificadas al marco
-             del sitio y con el sesgo de reposo restado: exactamente lo que
-             recibe el filtro. TODAS las muestras, no solo las aplicadas.
-  estimado   el EKF ciego del notebook (celdas 18-19), en vivo. El fantasma.
+  plant      the UNEDITED plant model, integrated in real time under the SETPOINT
+             sent to the arm. A MODEL OF THE COMMAND, not truth: on hardware there
+             is no truth. With ``--plant-delay`` it sees the setpoint ``arm_lag_s``
+             (0.395 s, measured) late.
+  measured   the real IMUs (Teensy, ``SerialIMUSensor``), decoded to the site frame
+             with the rest bias subtracted: exactly what the filter receives.
+  estimate   the notebook's blind EKF (cells 18-19), live. The ghost.
 
-SIN `--plant-delay` EL FANTASMA VA ~0.4 s ATRAS DE LA PLANTA durante el
-movimiento, aunque el filtro ande perfecto: es el atraso de transporte del
-brazo (cola de consignas del firmware, sin `set_fresh_mode`). No es un error del
-filtro. Con `--plant-delay` los dos deberian superponerse cuando el filtro sigue.
+WITHOUT ``--plant-delay`` THE GHOST RUNS ~0.4 s BEHIND THE PLANT while moving,
+even with a perfect filter: the arm's transport lag (firmware command queue).
 
-EL FILTRO ES EL DEL NOTEBOOK, no el de `demo_teleop.py`, que difiere en dos
-cosas: aca `P0` es el de la celda 18 (1/5/0.5 grados) y el reposo se calienta en
-el modelo de PLANTA. `Q`, `R`, las sigmas y el cableado son los mismos que en
-`make_golden_run.py`; el cableado sale de `config/estimation.yaml`. El sesgo se
-estima como en la celda 19 (`rest_bias` con `expected_rest = h(x_rest)`), pero
-en vivo, de ~1 s quieto despues del homing, y se resta a cada `z` -- la misma
-aritmetica que `z - imu_bias` de la celda 19. `apply_calibration` NO se usa:
-ademas del sesgo instalaria la `R` de reposo, 3-8x mas angosta que la nominal,
-que P6 midio y rechazo.
+THE FILTER IS THE NOTEBOOK'S, not ``demo_teleop.py``'s: ``P0`` is cell 18's
+(1/5/0.5 degrees) and the rest state is warmed up in the PLANT model. ``Q``, ``R``,
+sigmas and wiring are ``make_golden_run.py``'s; wiring comes from
+``config/estimation.yaml``. The bias is estimated as in cell 19 (``rest_bias``
+with ``expected_rest = h(x_rest)``), live, from ~1 s still after homing, and
+subtracted from each ``z``. ``apply_calibration`` is NOT used: it would also
+install the rest-window ``R``, 3-8x narrower than nominal, which P6 rejected.
 
-EL FSR (`--prop fsr`, `fsr_escaleras`), como en `demo_teleop.py`: el filtro pasa
-a ser `EKFFSR` sobre el brazo CON adaptador (el unico modelo con la fila
-`fsr_force`, la 15), el MAPA de solidos es el XML del prop, y la lectura del FSR
-viaja como una fila mas de la MISMA `Measurement` que las IMUs; `EKFFSR.update`
-la desvia a `update_contacto(lectura > umbral)`. Se suman la ventana de contacto,
-la cupula pintada del fantasma y el estado en la esquina de la escena. Lo que
-cambia con la fuente:
+THE FSR (``--prop fsr``, ``fsr_stairs``), as in ``demo_teleop.py``: the filter
+becomes ``EKFFSR`` on the arm WITH the adapter (the only model with the
+``fsr_force`` row), the solids MAP is the prop's XML, and the FSR reading is one
+more row of the SAME ``Measurement`` as the IMUs.
 
-  --imu sim    la fila es el `<touch>` de la planta, en N, umbral 1 N y ruido
-               0.2 N: exactamente lo de `demo_teleop.py`.
-  --imu real   la fila es `FSR.v_mv`, el voltaje del divisor del FSR402 que el
-               firmware ErisMPUFSR manda EN LA MISMA LINEA que las IMUs (arranca
-               transmitiendo `IMU_0 IMU_1 FSR`). Va en mV, NO en N: en el brazo
-               no hay calibracion de fuerza, y la del banco (`FSR402_SILICONE`)
-               es de otro registrador con otro piso de reposo. Al nivel de
-               reposo, medido en la misma ventana que el sesgo de las IMUs, se
-               lo resta como un sesgo mas, asi que lo que ve el filtro es "mV
-               sobre el reposo" y el umbral (`--fsr-umbral-mv`, 50 por defecto)
-               esta en esas unidades. 50 mV no esta medido en el brazo: cae
-               entre el ruido del ADC (12 bits, 0.8 mV por cuenta, 16 lecturas
-               promediadas) y el primer valor que el FSR del banco da al
-               dispararse (128 mV sobre el reposo; `FSR402_SILICONE`).
-               Un firmware que no manda `FSR.v_mv` hace que TODAS las lineas se
-               rechacen y la espera de la IMU aborta.
+  --imu sim    the row is the plant's ``<touch>``, in N, threshold 1 N, noise 0.2 N.
+  --imu real   the row is ``FSR.v_mv``, the FSR402 divider voltage the ErisMPUFSR
+               firmware sends ON THE SAME LINE as the IMUs (start it streaming
+               ``IMU_0 IMU_1 FSR``). In mV, NOT N: the arm has no force
+               calibration. Its rest level, measured in the same window as the IMU
+               bias, is subtracted like one more bias, so the filter sees "mV above
+               rest" and the threshold (``--fsr-threshold-mv``, 50 by default) is in
+               those units. 50 mV is not measured on the arm: it lies between the
+               ADC noise (0.8 mV per count, 16 readings averaged) and the first
+               value the bench FSR gives on firing (128 mV above rest). Firmware
+               that does not send ``FSR.v_mv`` gets EVERY line rejected and the IMU
+               wait aborts.
 
-En los dos modos la PLANTA es el modelo de la consigna con el adaptador y el
-prop: su `d` va a la ventana como "command model". Con `--imu real` su fuerza no
-se grafica (NaN): son N de un modelo contra mV de un sensor, y en hardware no
-hay verdad. La dinamica del filtro sigue SIN contacto; el piso y las escaleras
-entran solo como medicion ON/OFF.
+The filter's dynamics stay contact-free; floor and stairs enter only as an ON/OFF
+measurement. NEITHER ``ctrlrange`` NOR THE ENVELOPE KNOW ABOUT THE FLOOR: with
+the adapter the dome can reach below the table, which on the real arm is a servo
+pushing against it. At rest the dome is 186 mm above the floor (130 mm above the
+stairs with ``fsr_stairs``); to touch, go down at a fine level.
 
-NI `ctrlrange` NI LA ENVOLVENTE SABEN DEL PISO. Con el adaptador montado la
-cupula llega por debajo del piso, y con el brazo real eso es un servo empujando
-contra la mesa. En reposo la cupula esta a 186 mm del piso (130 mm de las
-escaleras con `fsr_escaleras`), medido en el modelo; para tocar, bajar a finura
-baja.
+SAFETY -- what the script does and does NOT do:
 
-ES LA PRIMERA VEZ QUE ESTE FILTRO CORRE EN VIVO SOBRE HARDWARE. El notebook lo
-corrio fuera de linea (celda 19) o en vivo contra `DryRunArm` + `SimSensor`
-(celda 21). Sobre datos reales dio NIS mediana 29 contra el objetivo 12; en
-vivo, con sellos de LLEGADA (el firmware no manda tiempo), esperalo peor.
+  - By default it touches NO hardware: ``--arm dry`` (``DryRunArm`` with the
+    measured lag) and ``--imu sim``. The real arm needs ``--arm real --arm-port
+    COMx`` AND typing ``yes`` at the console.
+  - Before moving: homing to [0, 0, 0] at speed 30, and ARRIVAL is verified by
+    reading angles (2 degrees per joint, 3 reads in a row; otherwise abort).
+    ``sync_send_angles`` alone is not enough: in pymycobot 4.0.7 it can return
+    before the arm starts and always returns 1. Second net: if the arm still
+    moves during the rest window, the gyro invalidates the bias and it aborts.
+  - Keys move a TARGET; the setpoint ramps towards it at most ``--slew`` (0.5
+    rad/s by default) and jog speeds are capped to that. Each setpoint is clipped
+    to the XML's ``ctrlrange`` (checked at start to lie INSIDE the API limits) and
+    then to the measured J3(J2) ENVELOPE (``data/processed/j2j3_envelope.csv``).
+    pymycobot checks NOTHING; each arm's ``send`` runs ``check_setpoint`` and
+    raises if anything escapes. With the real arm the envelope is mandatory, with
+    two recordings per side.
+  - At most 25 Hz of setpoints (the measured ceiling; the rest queues in the
+    firmware and that is the lag), only when the setpoint changed, no catch-up
+    bursts. A final range and step guard runs before each send.
+  - Joint keys and -/+ buttons move ONLY while held; release, switching app or X
+    stops. Nothing stays latched.
+  - Stop (X), closing the window, ESC, Ctrl-C or a dead IMU stop sending. Servos
+    are NOT released on exit: ``release_all_servos`` would drop the arm under
+    gravity.
+  - Stopping takes as long as the firmware queue: ~0.4 s. **The emergency stop is
+    the power switch, not this script.**
+  - The EKF NEVER feeds a setpoint: the filter is only drawn.
 
-SEGURIDAD -- lo que hace el script y lo que NO:
+EVERY SESSION IS SAVED in ``data/sessions/<date>/`` (git-ignored; promote a good
+one by hand), created at START: the RAW IMU CSV (rest block at negative times),
+``commands.npz`` and ``summary.txt`` on exit, and the tick-by-tick log of
+``teleop_log_real.py``: filter state, each update and FSR reading, each setpoint
+with its ``send`` time, and the arm's READ-BACK pose (``get_angles`` in a thread,
+``--read-hz``, ``--no-readback``), the bench's reference.
+``analyze_real_session.py`` replays the session bit for bit. ``--save`` also saves
+a dry run.
 
-  - Por defecto NO toca hardware: `--arm dry` (`DryRunArm` con el atraso medido)
-    y `--imu sim` (`LiveSimSensor` sobre la planta). El brazo real pide
-    `--arm real --arm-port COMx` Y escribir `si` en la consola.
-  - Antes de moverse: homing a [0, 0, 0] a velocidad 30, como el notebook, y
-    la LLEGADA se verifica leyendo los angulos (2 grados por junta, 3 lecturas
-    seguidas; si no, aborta). `sync_send_angles` solo no alcanza: en pymycobot
-    4.0.7 puede volver antes de que el brazo arranque y devuelve 1 siempre.
-    El estado inicial del filtro supone esa pose. Segunda red: si el brazo
-    todavia se mueve en la ventana de reposo, el giroscopo invalida el sesgo
-    y tambien aborta.
-  - Las teclas mueven un OBJETIVO; la consigna va hacia el a lo sumo `--slew`
-    (0.5 rad/s por defecto, ~29 grados/s, contra 120 grados/s de spec) y las
-    velocidades de jog tambien se recortan a ese tope. Cada consigna se recorta
-    a `ctrlrange` del XML, que se verifica al arrancar que cae DENTRO de los
-    limites de la API, y despues a la ENVOLVENTE J3(J2) medida
-    (`data/processed/j2j3_envelope.csv`): con J2 alto, J3 no llega a 60 grados.
-    pymycobot no revisa NADA. `send` de cada brazo corre `check_setpoint` y
-    levanta si algo se escapa. Con el brazo real la envolvente es obligatoria y
-    tiene que tener dos grabaciones por lado; si no, no arranca.
-  - A lo sumo 25 Hz de consignas (el techo medido; lo que sobra se encola en el
-    firmware y ese es el atraso), solo si la consigna cambio, sin rafagas de
-    recuperacion. Antes de cada envio una ultima guarda de rango y de paso.
-  - Las teclas de junta y los botones -/+ mueven SOLO mientras se mantienen;
-    al soltar, al pasar a otra aplicacion o con X, frena. Nada queda trabado.
-    Hasta 2026-12-09 eso valia solo en el panel: el visor pasivo de MuJoCo no
-    avisaba la suelta, y con el brazo real sus teclas daban un paso fijo. Desde
-    entonces todo es una ventana de Qt, que si la avisa (`ventana_teleop.py`).
-  - Frenar (X), cerrar la ventana, ESC, Ctrl-C o una IMU muerta dejan de mandar
-    consignas. Los servos NO se liberan al salir: `release_all_servos` dejaria
-    caer el brazo con la gravedad. El brazo se queda en la ultima consigna.
-  - El freno tarda lo que la cola del firmware: ~0.4 s. **El freno de
-    emergencia es el interruptor de alimentacion, no este script.** Que hace
-    `mc.stop()` en el firmware del 260 no esta verificado, y nada depende de el.
-  - El EKF NUNCA alimenta una consigna: el filtro solo se dibuja. Un estimado
-    que diverge no puede mover el brazo. Y sigue ciego a `u` por construccion.
+BENCH TRAJECTORIES (``--trajectory``): a repeatable plan instead of the keys --
+``sweep`` (T0, ``sine_sweep``, away from every solid: the no-contact control) or a
+CSV ``t,j1..j4`` in API degrees like ``stair_plan.csv``. Checked before asking
+'yes' (home, boxes, envelope, ``ctrlrange``, minimum distance in the model),
+slowed down if needed to stay within ``PACE_MARGIN`` of the slew cap, and passed
+through the SAME ramp and guards as the keys. X or home abort it; at the end
+(``TAIL_S`` later) the window closes itself.
 
-LA PRIMERA VEZ, en este orden y con la mano en el interruptor:
-  1. `--imu real` solo (brazo desconectado o en ensayo): ~20 Hz, sesgo valido,
-     `descartadas` en 0, NIS finita.
-  2. `--arm real --imu real`: una junta, finura 5 en pasos, despues mantener
-     en el panel a finura baja.
-
-CADA SESION SE GUARDA en `data/sessions/<fecha>/` (nunca en `data/raw/` ni
-`data/processed/`, donde vive el golden), creada al ARRANCAR: el CSV CRUDO de la
-IMU -- con el bloque de reposo en tiempos negativos --, `commands.npz` con cada
-consigna mandada y `summary.txt`, al salir; y desde 2026-12-14 el REGISTRO de
-`registro_teleop_real.py`, tick a tick y robusto a una caida: el estado del
-filtro, cada actualizacion y cada lectura del FSR, cada consigna con lo que
-tardo `send`, y la POSE LEIDA del brazo (`get_angles` en un hilo, `--lectura-hz`,
-`--sin-lectura`), que es la referencia del banco. Con eso
-`analizar_sesion_real.py` rehace la sesion bit a bit y la compara con y sin FSR.
-Crudo, para poder re-decodificarlo si cambia la config. `--guardar` guarda
-tambien un ensayo sin hardware. `data/sessions/` esta en `.gitignore`: una
-sesion que valga se promueve a mano.
-
-TRAYECTORIAS DE BANCO (`--trayectoria`): un plan repetible en lugar de las
-teclas -- `barrido` (T0, `sine_sweep`, lejos de todo solido: el control sin
-contacto) o un CSV `t,j1..j4` en grados API como `plan_escaleras.csv`. Se
-revisa antes de pedir 'si' (home, cajas, envolvente, `ctrlrange`, distancia
-minima en el modelo), se reproduce mas lento si hace falta para no pasar
-`RITMO_MARGEN` del tope de la consigna, y pasa por la MISMA rampa y guardas que
-las teclas. X o home lo abortan; al terminar (`COLA_S` despues) la ventana se
-cierra sola.
-
-EL LAZO NO TIENE TESTS: necesita pantalla y hardware. Lo que si se verifico sin
-hardware esta anotado en `docs/demo_teleop.md`. Los scripts no pasan por CI:
-correr `ruff` a mano.
-
-Castellano, como sus hermanos en `scripts/`. Reusa de `demo_teleop.py` el mapa
-de teclas, los niveles de finura, el panel, la ventana unica y el chequeo del
-fantasma -- importados, no copiados.
+THE LOOP HAS NO TESTS: it needs a screen and hardware. What was verified without
+hardware is in ``docs/demo_teleop.md``. Scripts are not linted by CI: run ``ruff``.
 """
 
 from __future__ import annotations
@@ -197,200 +148,170 @@ from erp.sim.mujoco import h_dyn, make_Q, state_dim
 from erp.sim.plant import blind_variant, load_model, warmup_to_rest
 from erp.trajectory import sine_sweep, slew_limit
 
-# -- el filtro: notebook celda 18, identico a make_golden_run.py -------------
-SIG_ALPHA = 12.0        # rad/s^2 (1 sigma) por paso: DWNA a dt = 2 ms
-SIG_ACT_BLIND = 5e-3    # rad por paso: random walk de la activacion
-SIG_CM = 1e-4           # rad por paso a lo largo del modo comun
-# Huber por canal en cada update (`EKF.huber`): un canal a mas de 3 desvios de
-# su propia S entra con la R inflada hasta 3. Sin esto, un pico del gyro fuera
-# del plano (-1.54 rad/s, 300 sigmas) corrio link1 20 grados de un update y el
-# filtro no volvio (`20261214-163650`; rehecho: 7.85 -> 2.74 deg RMS). Ver el
-# docstring de `EKF`.
+# -- the filter: notebook cell 18, identical to make_golden_run.py ------------
+SIG_ALPHA = 12.0        # rad/s^2 (1 sigma) per step: DWNA at dt = 2 ms
+SIG_ACT_BLIND = 5e-3    # rad per step: activation random walk
+SIG_CM = 1e-4           # rad per step along the common mode
+# Per-channel Huber in each update (`EKF.huber`). Without it one off-plane gyro
+# spike (-1.54 rad/s, 300 sigma) threw link1 20 degrees and the filter never came
+# back (`20261214-163650`; replayed: 7.85 -> 2.74 deg RMS).
 HUBER_K = 3.0
-# Que lee el acelerometro del filtro (`MujocoDynamics(acelerometro=)`):
-# "gravedad" = sin el qacc instantaneo de `mj_forward`. Con "completo" el filtro
-# se quedaba en un punto fijo equivocado: en `20261215-184753`, quieto en J2
-# 14.76 / J3 -0.08 grados, el estimado se sento en 10.8 / -3.9 con NIS ~7; el
-# contacto del FSR lo acercaba y al soltar volvia solo. Rehecho: J2/J3 RMS 3.13 /
-# 3.38 -> 2.14 / 1.14 grados (con la rotacion de montaje, 0.90 / 0.70). Ver
-# `erp.sim.mujoco.observe_gravedad_with_jacobian`. Las sesiones de antes no lo
-# graban y se rehacen con "completo".
-ACC_MODELO = "gravedad"
+# What the filter's accelerometer reads (`MujocoDynamics(accelerometer=)`).
+# "gravity" drops `mj_forward`'s instantaneous qacc. With "full" the filter sat
+# at a wrong fixed point (`20261215-184753`: still at J2 14.76 / J3 -0.08 deg,
+# estimate 10.8 / -3.9 with NIS ~7). Replayed: J2/J3 RMS 3.13 / 3.38 -> 2.14 /
+# 1.14 deg (0.90 / 0.70 with the mounting rotation). Older sessions do not record
+# it and are replayed with "full".
+ACC_MODEL = "gravity"
 P0_DIAG = np.array(
     [np.deg2rad(1.0) ** 2] * 4 + [np.deg2rad(5.0) ** 2] * 4 + [np.deg2rad(0.5) ** 2] * 3
 )
-REST_GYRO_MAX = 0.05    # rad/s: la norma de giro por encima de la cual "no estaba quieto"
+REST_GYRO_MAX = 0.05    # rad/s: gyro norm above which "it was not still"
 
-# -- el brazo: notebook celdas 7, 12, 14 y 15 ---------------------------------
-# El mapa del brazo es el del paquete (`erp.robot.palletizer`, desde
-# 2026-12-14); antes era una de cuatro copias a mano. Aca sin la envolvente:
-# `cargar_envolvente` se la agrega, con los avisos de la demo. Igual
-# `MyPalletizerArm` la aplica siempre, se la pasen o no.
+# -- the arm: notebook cells 7, 12, 14 and 15 ---------------------------------
+# The package's map (`erp.robot.palletizer`), here without the envelope:
+# `jmap_with_envelope` adds it with the demo's warnings. `MyPalletizerArm`
+# applies it anyway.
 JMAP = palletizer_joint_map(envelope=None)
-# La envolvente J3(J2) medida a mano (notebooks/Palletizer.ipynb, registro en
-# docs/j2j3_envelope_handoff.md). La caja de arriba deja J3 hasta 60 grados con
-# cualquier J2; el tope real cae a ~14 grados en J2 = 91.
-STREAM_RATE_HZ = 25.0   # techo medido de send (+ get_angles) en un puerto
-STREAM_SPEED = 100      # escala de firmware 1..100, NO grados/s; la del notebook
+STREAM_RATE_HZ = 25.0   # measured ceiling of send (+ get_angles) on one port
+STREAM_SPEED = 100      # firmware scale 1..100, NOT degrees/s
 HOMING_SPEED = 30
-# Llegada a home, verificada leyendo angulos: 2 grados por junta, 3 lecturas
-# seguidas cada 0.2 s. 20 s alcanzan para cruzar el rango entero a velocidad 30
-# (el notebook no lo midio; la cota es generosa a proposito).
+# Home arrival, verified by reading angles: 2 degrees per joint, 3 reads in a
+# row every 0.2 s. 20 s cover the whole range at speed 30.
 HOME_TOL_DEG = 2.0
 HOME_STABLE_READS = 3
 HOME_POLL_S = 0.2
 HOME_TIMEOUT_S = 20.0
 IMU_WAIT_S = 15.0
-SETTLE_S = 0.5          # despues del homing, antes de la ventana de reposo
-REST_WINDOW_S = 1.0     # ~100 muestras a 100 Hz; el offline usa 0.4 s porque no tiene mas
+SETTLE_S = 0.5          # after homing, before the rest window
+REST_WINDOW_S = 1.0     # ~100 samples at 100 Hz
 MIN_REST_SAMPLES = 10
-# Ventanas de reposo seguidas hasta que una este quieta, con este tope en s.
-# Por que REINTENTAR y no alargar la ventana: despues de que `get_angles` da el
-# homing por estable, los servos siguen corrigiendo 2-3 s. En 20261214-171028
-# (100 Hz), entre -3.0 y -1.0 s antes de t0, hubo cuatro correcciones reales,
-# no picos de una muestra: rampas de 50-200 ms en el eje z, a 0.076, 0.080,
-# 0.25 (solo IMU_1, es J3) y 0.084 rad/s (las dos IMUs, es J1). El ultimo
-# segundo quedo en 0.0078. A 20 Hz se veia 1 de cada 5 muestras y casi nunca
-# caian adentro; a 100 Hz caen, y la ventana unica fallaba seguido. Una
-# ventana mas LARGA falla MAS (mas tiempo para atrapar una correccion); la
-# guarda de 0.05 tiene razon en rechazarlas, asi que se espera a que paren.
+# Consecutive rest windows until one is still, capped at this many s. RETRY
+# rather than lengthen: after homing the servos keep correcting for 2-3 s
+# (20261214-171028: four real 50-200 ms ramps of 0.08-0.25 rad/s in the last 3 s).
+# A LONGER window fails MORE often; the 0.05 guard is right to reject them.
 REST_TIMEOUT_S = 10.0
 
-# Tope de la consigna. 0.5 rad/s elegido para las primeras sesiones; el sim usa
-# 1.0. Mas de 1.0 no se acepta con el brazo real.
+# Setpoint cap. 0.5 rad/s for the real arm; the sim uses 1.0. More than 1.0 is
+# refused with the real arm.
 SLEW_RAD_S = 0.5
 SLEW_MAX_REAL = 1.0
-MAX_PLANT_STEPS = 20    # por tick: una traba de la UI no se convierte en espiral
+MAX_PLANT_STEPS = 20    # per tick: a UI stall must not become a spiral
 SIM_IMU_LATENCY_S = 0.005
-# Rango fijo del giroscopo. Medido con el ensayo al tope de 0.5 rad/s: ver
-# `docs/demo_teleop.md`. El acelerometro usa el +-20 del demo simulado.
+# Fixed gyro axis range, measured at the 0.5 rad/s cap. Accelerometer: +-20.
 GYRO_RANGE = (-1.5, 1.5)
 LINKS = ("link1", "link2")
 KINDS = ("acc", "gyro")
 
-# -- el FSR (`--prop fsr`, `fsr_escaleras`) -----------------------------------
-# Los props que este script acepta: el brazo pelado o el adaptador del FSR, con
-# o sin las escaleras REALES medidas. No la caja ni la escalera inventada de
-# `demo_teleop.py`: con el brazo real son solidos que no existen, y el mapa le
-# diria al filtro que la cupula toca algo que no esta.
+# -- the FSR (`--prop fsr`, `fsr_stairs`) --------------------------------------
+# Props this script accepts: the bare arm or the FSR adapter, with or without the
+# measured REAL stairs. Not `demo_teleop.py`'s box or invented staircase: with the
+# real arm they are solids that do not exist.
 PROPS = ("none", *base.FSR_PROPS)
-# La clave del firmware ErisMPUFSR: el voltaje del divisor del FSR402, mV
-# (3V3 -- FSR -- pin 14 -- 10 kOhm -- GND; ~0 sin fuerza, sube al apretar).
+# ErisMPUFSR firmware key: FSR402 divider voltage, mV
+# (3V3 -- FSR -- pin 14 -- 10 kOhm -- GND; ~0 with no force).
 FSR_KEY = "FSR.v_mv"
-# Umbral ON del FSR REAL, mV SOBRE EL NIVEL DE REPOSO. NO medido en el brazo:
-# entre el ruido del ADC (0.8 mV por cuenta, 16 lecturas promediadas) y los
-# 128 mV sobre el reposo con que el FSR del banco se dispara (`FSR402_SILICONE`,
-# primera entrada de su tabla). Con el banco ese salto es de golpe, asi que
-# cualquier umbral en ese hueco da el mismo instante de ON.
-FSR_UMBRAL_MV = 50.0
-# Desvio de la fila del FSR real en `R`, mV. `EKFFSR` la saca de `R` antes de
-# `EKF.update` y solo usa el cruce del umbral: este valor no entra a ninguna
-# cuenta, existe porque `Measurement` lleva una `R` por fila.
+# ON threshold of the REAL FSR, mV ABOVE THE REST LEVEL. NOT measured on the arm
+# (see the module docstring).
+FSR_THRESHOLD_MV = 50.0
+# Sigma of the real FSR row in `R`, mV. Enters no arithmetic (`EKFFSR` only uses
+# the threshold crossing); it exists because `Measurement` carries an `R` per row.
 SIG_FSR_MV = 5.0
-# Eje fijo de la ventana de contacto con el FSR real, mV. El banco (celda de
-# 1 kg) aplana cerca de 1.3-1.5 V sobre el reposo a ~10 N; el ADC llega a 3.3 V.
-FSR_RANGO_MV = (-100.0, 2500.0)
+# Fixed axis of the contact window with the real FSR, mV.
+FSR_RANGE_MV = (-100.0, 2500.0)
 
-# -- trayectorias de banco (`--trayectoria`) ----------------------------------
-# El plan se reproduce mas lento si hace falta, para que su junta mas rapida vaya
-# a lo sumo a esta fraccion del tope de la consigna: con el plan justo en el
-# tope, la interpolacion y el tick irregular lo harian recortar de a ratos.
-RITMO_MARGEN = 0.9
-ESPERA_INICIO_S = 2.0   # en home, despues de abrir la ventana, antes del primer pase
-PAUSA_PASES_S = 1.5     # en home entre dos pases
-COLA_S = 2.0            # registrando despues del ultimo punto: el brazo llega ~0.4 s tarde
-# T0, el barrido SIN contacto (`--trayectoria barrido`): `sine_sweep`, un ciclo
-# por junta, 0 -> 2A -> 0. Pico de velocidad A*2*pi/T = 0.33 rad/s en rot. La
-# cupula queda lejos de todo solido; `revisar_trayectoria` lo mide y aborta si no.
-BARRIDO_AMP_DEG = (30.0, 10.0, 10.0)
-BARRIDO_PERIODO_S = 10.0
-BARRIDO_D_MIN_M = 0.03
+# -- bench trajectories (`--trajectory`) ----------------------------------------
+# The plan is slowed so its fastest joint stays at this fraction of the slew cap.
+PACE_MARGIN = 0.9
+START_WAIT_S = 2.0      # at home after opening the window, before the first pass
+PASS_PAUSE_S = 1.5      # at home between passes
+TAIL_S = 2.0            # logging after the last point: the arm arrives ~0.4 s late
+# T0, the no-contact sweep (`--trajectory sweep`): `sine_sweep`, one cycle per
+# joint. Peak speed 0.33 rad/s on rot. `check_trajectory` aborts if the dome gets
+# closer than SWEEP_D_MIN_M to a solid.
+SWEEP_AMP_DEG = (30.0, 10.0, 10.0)
+SWEEP_PERIOD_S = 10.0
+SWEEP_D_MIN_M = 0.03
 
-# -- lectura del brazo (`LectorBrazo`, en registro_teleop_real.py) ------------
-# `get_angles` en un hilo, a una fraccion entera de la tasa de consignas y a
-# mitad de camino entre dos envios: 25 / 2 = 12.5 Hz por defecto.
-LECTURA_HZ = 12.5
+# -- arm readback (`ArmReader`, in teleop_log_real.py) -------------------------
+# `get_angles` in a thread, at an integer fraction of the setpoint rate, half way
+# between two sends: 25 / 2 = 12.5 Hz by default.
+READ_HZ = 12.5
 
-# -- montaje de las IMUs (`scripts/calibrar_montaje_imu.py`) ------------------
-# La rotacion de cada chip respecto del sitio del modelo, ajustada una vez sobre
-# poses quietas de sesiones grabadas. Va COMPUESTA con el mapa de ejes del
-# config, solo con la IMU real. Sin el archivo, identidad y un aviso: el sesgo
-# de reposo se come la inclinacion en home y nada mas, y el estimado se corre
-# con la pose (ver `erp.calibration.mounting`).
-MONTAJE_RELATIVE = Path("data/processed/imu_montaje.json")
-# Inclinacion que el reposo puede dejar DESPUES de la rotacion, contra la pose
-# leida del brazo, grados. Mas que esto: el archivo no describe a estas IMUs (se
-# re-montaron?). 2 y no 1: el ajuste mismo deja hasta 0.24 m/s^2 (~1.4 grados)
-# en link1, y en 20261215-193031 el reposo dio 1.35 / 0.46 con el montaje al dia.
-# Un montaje viejo se ve como 4.8 / 6 grados.
-MONTAJE_AVISO_DEG = 2.0
+# -- IMU mounting (`scripts/calibrate_imu_mounting.py`) -------------------------
+# Each chip's rotation w.r.t. the model site, composed with the config's axis map,
+# real IMU only. Without the file: identity and a warning (the rest bias hides the
+# tilt at home only; the estimate drifts with pose, see `erp.calibration.mounting`).
+MOUNTING_RELATIVE = Path("data/processed/imu_mounting.json")
+# Tilt allowed to remain at rest AFTER the rotation, against the arm's read-back
+# pose, degrees. The fit itself leaves up to ~1.4 degrees; a stale mounting shows
+# as 4.8 / 6 degrees.
+MOUNTING_WARN_DEG = 2.0
 
 
-def cargar_montaje(imu_kind: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """-> ({link: R (3, 3)}, lo que va a `meta.json`). Vacio con la IMU simulada.
+def load_mounting(imu_kind: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """-> ({link: R (3, 3)}, what goes to ``meta.json``). Empty with the sim IMU.
 
-    `R` lleva un vector del marco del chip (con el mapa de ejes del config ya
-    aplicado) al del sitio: `v_sitio = R @ v`. Vale para acelerometro y giroscopo
-    del mismo chip.
+    ``R`` maps a vector from the chip frame (config axis map applied) to the site
+    frame: ``v_site = R @ v``. Same for accelerometer and gyro of one chip.
     """
     if imu_kind != "real":
         return {}, None
-    ruta = repo_root() / MONTAJE_RELATIVE
-    if not ruta.is_file():
-        print(f"AVISO: no hay {MONTAJE_RELATIVE.as_posix()}: IMUs sin rotacion de montaje."
-              " El estimado se corre ~4 grados con la pose (scripts/calibrar_montaje_imu.py).")
-        return {}, {"archivo": None}
-    crudo = ruta.read_bytes()
-    datos = json.loads(crudo.decode("utf-8"))
-    R = {link: np.asarray(v["R"], dtype=np.float64) for link, v in datos["links"].items()}
+    path = repo_root() / MOUNTING_RELATIVE
+    if not path.is_file():
+        print(f"WARNING: no {MOUNTING_RELATIVE.as_posix()}: IMUs without a mounting"
+              " rotation. The estimate drifts ~4 degrees with pose"
+              " (scripts/calibrate_imu_mounting.py).")
+        return {}, {"file": None}
+    raw = path.read_bytes()
+    data = json.loads(raw.decode("utf-8"))
+    R = {link: np.asarray(v["R"], dtype=np.float64) for link, v in data["links"].items()}
     for link, M in R.items():
         if M.shape != (3, 3) or not np.allclose(M @ M.T, np.eye(3), atol=1e-9) \
                 or not np.isclose(np.linalg.det(M), 1.0):
-            raise SystemExit(f"{MONTAJE_RELATIVE.as_posix()}: R de {link} no es una rotacion")
-    info = {"archivo": MONTAJE_RELATIVE.as_posix(),
-            "sha256": hashlib.sha256(crudo).hexdigest(),
+            raise SystemExit(f"{MOUNTING_RELATIVE.as_posix()}: R of {link} is not a rotation")
+    info = {"file": MOUNTING_RELATIVE.as_posix(),
+            "sha256": hashlib.sha256(raw).hexdigest(),
             "R": {link: M.tolist() for link, M in R.items()}}
-    angulos = ", ".join(f"{k} {v['angulo_deg']:.2f} deg" for k, v in datos["links"].items())
-    print(f"montaje de las IMUs: {angulos} ({MONTAJE_RELATIVE.as_posix()})")
+    angles = ", ".join(f"{k} {v['angle_deg']:.2f} deg" for k, v in data["links"].items())
+    print(f"IMU mounting: {angles} ({MOUNTING_RELATIVE.as_posix()})")
     return R, info
 
 
-def mapas_con_montaje(axis_maps: dict[str, Any], montaje: dict[str, Any]) -> dict[str, Any]:
-    """`axis_maps` del config con la rotacion de montaje de cada link delante."""
+def maps_with_mounting(axis_maps: dict[str, Any], mounting: dict[str, Any]) -> dict[str, Any]:
+    """The config's ``axis_maps`` with each link's mounting rotation in front."""
     out = dict(axis_maps)
     for sensor, M in axis_maps.items():
         link = sensor.rsplit("_", 1)[0]
-        if link in montaje:
-            out[sensor] = montaje[link] @ np.asarray(M, dtype=np.float64)
+        if link in mounting:
+            out[sensor] = mounting[link] @ np.asarray(M, dtype=np.float64)
     return out
 
 
-def decoder_con_fsr(imu: ImuConfig, montaje: dict[str, Any] | None = None) -> IMUDecoder:
-    """El decodificador del config MAS la fila del FSR, al final.
+def decoder_with_fsr(imu: ImuConfig, mounting: dict[str, Any] | None = None) -> IMUDecoder:
+    """The config's decoder PLUS the FSR row, at the end.
 
-    `fsr_force` es el nombre del `<touch>` en el modelo con adaptador, asi que
-    `rows_of(modelo, *layout)` da las 12 filas de las IMUs y despues la 15, en
-    el mismo orden que `z`. El mapa de ejes de la fila es la identidad (un solo
-    canal). Las IMUs quedan igual que en `build_decoder`: mismas claves, mismo
-    cableado, mismas matrices -- el config sigue siendo la definicion --, con la
-    rotacion de `montaje` (`cargar_montaje`) delante si la hay.
+    ``fsr_force`` is the ``<touch>``'s name in the adapter model, so
+    ``rows_of(model, *layout)`` gives the 12 IMU rows then row 15, in ``z``'s
+    order. The IMUs are exactly ``build_decoder``'s, with the mounting rotation
+    in front if there is one.
     """
     return IMUDecoder(
         (*imu.keys, FSR_KEY),
         {**imu.layout, "fsr_force": (FSR_KEY,)},
-        {**mapas_con_montaje(dict(imu.axis_maps), montaje or {}), "fsr_force": np.eye(1)},
+        {**maps_with_mounting(dict(imu.axis_maps), mounting or {}), "fsr_force": np.eye(1)},
     )
 
 
-def decoder_imu(imu: ImuConfig, montaje: dict[str, Any] | None = None) -> IMUDecoder:
-    """`build_decoder` con la rotacion de `montaje` delante (sin FSR)."""
-    if not montaje:
+def imu_decoder(imu: ImuConfig, mounting: dict[str, Any] | None = None) -> IMUDecoder:
+    """``build_decoder`` with the mounting rotation in front (no FSR)."""
+    if not mounting:
         return build_decoder(imu)
-    return IMUDecoder(imu.keys, imu.layout, mapas_con_montaje(dict(imu.axis_maps), montaje))
+    return IMUDecoder(imu.keys, imu.layout, maps_with_mounting(dict(imu.axis_maps), mounting))
 
 
 class _FnClock:
-    """Un `Clock` sobre una funcion de tiempo. `FilterRunner` solo lee `now`."""
+    """A ``Clock`` over a time function. ``FilterRunner`` only reads ``now``."""
 
     def __init__(self, fn: Callable[[], float]) -> None:
         self._fn = fn
@@ -399,138 +320,121 @@ class _FnClock:
         return float(self._fn())
 
     def sleep_until(self, t: float) -> None:
-        """No se usa: el lazo lo marca el QTimer, no el runner."""
+        """Unused: the QTimer paces the loop, not the runner."""
 
 
-# -- el filtro de una sesion: el lazo en vivo y el rehecho lo arman IGUAL ------
+# -- a session's filter: the live loop and the replay build it the SAME way ----
 
 
 @dataclasses.dataclass
-class Filtro:
-    """El filtro de una sesion y los modelos que lo sostienen.
+class FilterSetup:
+    """A session's filter and the models behind it.
 
-    Lo arman con la MISMA funcion (`construir_filtro`) el lazo en vivo y
-    `analizar_sesion_real.py` al rehacer una sesion grabada: dos copias de esta
-    aritmetica derivarian, y el rehecho dejaria de probar algo sobre el vivo.
+    Built by the SAME function (``build_filter``) in the live loop and in
+    ``analyze_real_session.py``'s replay: two copies would drift, and the replay
+    would stop proving anything about the live run.
 
-    Distancias en m, filas en indices de `sensordata` del modelo ciego.
+    Distances in m; rows are blind-model ``sensordata`` indices.
     """
 
-    model: Any          # PLANTA: el brazo (con adaptador y prop si hay)
-    data: Any           # su MjData, dejado en el equilibrio de reposo
-    model_b: Any        # el modelo CIEGO del filtro
+    model: Any          # PLANT: the arm (with adapter and prop if any)
+    data: Any           # its MjData, left at the rest equilibrium
+    model_b: Any        # the filter's BLIND model
     data_b: Any
-    dt: float           # s, paso de fisica
+    dt: float           # s, physics step
     nx: int
-    imu_rows: Any       # las 12 filas de las IMUs
+    imu_rows: Any       # the 12 IMU rows
     imu_rows_plant: Any
-    R: Any              # (12, 12): el bloque de las IMUs
-    fila_fsr: int | None
-    fila_fsr_planta: int
-    sensor_rows: Any    # imu_rows, y la fila del FSR AL FINAL si el FSR entra
+    R: Any              # (12, 12): the IMU block
+    fsr_row: int | None
+    fsr_row_plant: int
+    sensor_rows: Any    # imu_rows, plus the FSR row AT THE END if the FSR enters
     sensor_R: Any
-    x_rest: Any         # estado inicial: el reposo calentado en la planta
-    h_rest: Any         # h(x_rest) en las filas de las IMUs
+    x_rest: Any         # initial state: rest warmed up in the plant
+    h_rest: Any         # h(x_rest) on the IMU rows
     geo: MujocoContactGeometry | None
     ekf: EKF
-    pen_on: float       # m; 0 sin mapa
-    umbral: float       # umbral ON, en las unidades de la fila del FSR
-    unidad: str         # "N" (FSR virtual) o "mV" (FSR real)
-    horizon: float      # s, buffer_horizon redondeado a pasos enteros
+    pen_on: float       # m; 0 without a map
+    threshold: float    # ON threshold, in the FSR row's units
+    unit: str           # "N" (virtual FSR) or "mV" (real FSR)
+    horizon: float      # s, buffer_horizon rounded to whole steps
 
 
-def cargar_mapa(plant_xml: Path, desplazar_m: float = 0.0) -> tuple[Any, Any]:
-    """El MAPA de solidos: el XML de la planta, con su propio MjData.
+def load_map(plant_xml: Path, shift_m: float = 0.0) -> tuple[Any, Any]:
+    """The solids MAP: the plant XML, with its own MjData.
 
-    `desplazar_m` sube (o baja, negativo) en z TODO cuerpo fijo que lleve un
-    solido (`conaffinity & 2`): el piso y las escaleras juntos. Es la perilla
-    del rehecho para probar "la mesa no esta donde el modelo cree" sin tocar
-    el XML. Se mueve `body_pos` del cuerpo, no `geom_pos`: un cuerpo girado
-    sobre z llevaria un `geom_pos` desplazado en otra direccion. Falla si un
-    solido cuelga directo de `<worldbody>` (cuerpo 0, que no se puede mover):
-    hoy ninguno lo hace (ver la nota del piso en CLAUDE.md).
+    ``shift_m`` raises (or lowers) in z EVERY fixed body carrying a solid
+    (``conaffinity & 2``): floor and stairs together. The replay's knob for "the
+    table is not where the model thinks". ``body_pos`` moves, not ``geom_pos``
+    (a body rotated about z would shift a geom sideways). Fails if a solid hangs
+    straight off ``<worldbody>`` (body 0 cannot move); none does today.
     """
-    mapa, mapa_data = load_model(plant_xml)
-    if desplazar_m != 0.0:
-        cuerpos = {int(mapa.geom_bodyid[g]) for g in range(int(mapa.ngeom))
-                   if int(mapa.geom_conaffinity[g]) & 2}
-        if 0 in cuerpos:
-            raise SystemExit("un solido del mapa cuelga de <worldbody>: no se puede desplazar")
-        moviles = [b for b in cuerpos if int(mapa.body_weldid[b]) != 0]
-        if moviles:
-            raise SystemExit(f"cuerpos con solidos que no son fijos: {moviles}")
-        for b in sorted(cuerpos):
-            mapa.body_pos[b, 2] += float(desplazar_m)
-    return mapa, mapa_data
+    m, d = load_model(plant_xml)
+    if shift_m != 0.0:
+        bodies = {int(m.geom_bodyid[g]) for g in range(int(m.ngeom))
+                  if int(m.geom_conaffinity[g]) & 2}
+        if 0 in bodies:
+            raise SystemExit("a map solid hangs off <worldbody>: it cannot be shifted")
+        moving = [b for b in bodies if int(m.body_weldid[b]) != 0]
+        if moving:
+            raise SystemExit(f"bodies with solids that are not fixed: {moving}")
+        for b in sorted(bodies):
+            m.body_pos[b, 2] += float(shift_m)
+    return m, d
 
 
-def construir_filtro(
+def build_filter(
     cfg: Any,
     *,
     prop: str,
     fsr: bool,
     imu_kind: str,
-    fsr_umbral_mv: float = FSR_UMBRAL_MV,
-    umbral: float | None = None,
+    fsr_threshold_mv: float = FSR_THRESHOLD_MV,
+    threshold: float | None = None,
     pen_on: float | None = None,
-    desplazar_mapa_m: float = 0.0,
-    horizonte_s: float | None = None,
+    map_shift_m: float = 0.0,
+    horizon_s: float | None = None,
     huber: float | None = HUBER_K,
-    acelerometro: str = ACC_MODELO,
-) -> Filtro:
-    """Modelos, filas, `R`, reposo y el EKF (o `EKFFSR`) de una sesion.
+    accelerometer: str = ACC_MODEL,
+) -> FilterSetup:
+    """Models, rows, ``R``, rest state and the EKF (or ``EKFFSR``) of a session.
 
-    `prop`: uno de `PROPS`. Con uno del FSR, la planta y el mapa son ese XML y
-    el filtro corre sobre el brazo con adaptador. `fsr`: la lectura del FSR
-    entra a `EKFFSR.update`; con un prop del FSR y `fsr=False` el filtro tiene
-    mapa pero nadie le da el FSR (`--sin-fsr`): `fila_fsr` es None, la medicion
-    no lleva esa fila y `update` es exactamente el de `EKF`. `imu_kind` fija la
-    unidad de la fila: "sim" = N del `<touch>`, "real" = mV de `FSR.v_mv`.
+    ``prop``: one of ``PROPS``. With an FSR prop, plant and map are that XML and
+    the filter runs on the arm with the adapter. ``fsr``: the FSR reading enters
+    ``EKFFSR.update``; with an FSR prop and ``fsr=False`` the filter has a map but
+    no FSR (``--no-fsr``): ``fsr_row`` is None and ``update`` is exactly ``EKF``'s.
+    ``imu_kind`` fixes the row's unit: "sim" = N of the ``<touch>``, "real" = mV.
 
-    `umbral` (en la unidad de la fila, pisa a `fsr_umbral_mv` y al 1 N del
-    ensayo), `pen_on` (m) y `desplazar_mapa_m` son perillas del rehecho; el lazo
-    en vivo usa los valores por defecto.
+    ``threshold`` (in the row's unit; overrides ``fsr_threshold_mv`` and the dry
+    run's 1 N), ``pen_on`` (m) and ``map_shift_m`` are replay knobs.
 
-    `horizonte_s` (`buffer_horizon`, redondeado a pasos enteros): None elige
-    por la IMU. "sim": el de `config/estimation.yaml` (50 ms), porque
-    `LiveSimSensor` sella el instante de la muestra y la entrega 5 ms despues.
-    "real": UN paso (2 ms). `SerialIMUSensor` sella la LLEGADA
-    (`ArrivalClock(0.0)`), asi que ninguna muestra llega despues de su sello y
-    el horizonte solo atrasaba el estimado. Medido 2026-12-14 rehaciendo
-    `20261214-161250`: el estimado, como se ve, iba 300 ms detras del brazo con
-    50 ms de horizonte y 252.5 ms con 2 ms, con 0 descartadas, NIS mediana
-    13.64 contra 13.68 y error 2.95 deg contra 3.34 deg. El rehecho pasa el de
-    la sesion (`meta.json`), asi que las sesiones viejas siguen bit a bit.
+    ``horizon_s`` (``buffer_horizon``, rounded to whole steps): None chooses by
+    IMU. "sim": the config's (50 ms), since ``LiveSimSensor`` stamps the sample
+    instant and delivers 5 ms later. "real": ONE step (2 ms), since
+    ``SerialIMUSensor`` stamps ARRIVAL, so no sample arrives after its stamp and a
+    horizon only delayed the estimate (replaying `20261214-161250`: 300 ms behind
+    the arm with 50 ms against 252.5 ms with 2 ms, 0 discarded either way).
 
-    `huber`: `EKF.huber` (None = el update sin robustecer). El rehecho pasa el
-    de la sesion: las de antes del 2026-12-14 no lo tienen y se rehacen sin el.
-
-    `acelerometro`: `MujocoDynamics(acelerometro=)`, "gravedad" o "completo"
-    (ver `ACC_MODELO`). El rehecho pasa el de la sesion; las de antes del
-    2026-12-15 no lo graban y eran "completo".
+    ``huber`` and ``accelerometer``: the replay passes the session's own; sessions
+    before 2026-12-14 have no Huber, before 2026-12-15 were "full".
     """
     if prop not in PROPS:
-        raise ValueError(f"prop debe ser uno de {PROPS}, no {prop!r}")
+        raise ValueError(f"prop must be one of {PROPS}, not {prop!r}")
     if fsr and prop not in base.FSR_PROPS:
-        raise ValueError(f"fsr=True necesita un prop con FSR {base.FSR_PROPS}")
+        raise ValueError(f"fsr=True needs an FSR prop {base.FSR_PROPS}")
     if imu_kind not in ("sim", "real"):
-        raise ValueError(f"imu debe ser 'sim' o 'real', no {imu_kind!r}")
-    con_mapa = prop in base.FSR_PROPS
-    # La PLANTA lleva el adaptador y el prop; el FILTRO, el brazo con
-    # adaptador (sin masa: `test_plant.py` verifica que la dinamica es la
-    # del pelado) solo porque es el unico con la fila `fsr_force`. Sin prop,
-    # los dos son el brazo pelado, como siempre. Mismo criterio que
-    # `demo_teleop.main`, con sus mismas rutas.
+        raise ValueError(f"imu must be 'sim' or 'real', not {imu_kind!r}")
+    with_map = prop in base.FSR_PROPS
+    # PLANT: adapter and prop. FILTER: the arm with the adapter (massless, same
+    # dynamics) only because it is the one with the `fsr_force` row.
     plant_xml = resolve_repo_path(*base.PROP_MODELS[prop].parts)
     blind_xml = resolve_repo_path(
-        *(base.PROP_MODELS["fsr"] if con_mapa else base.XML_RELATIVE).parts
+        *(base.PROP_MODELS["fsr"] if with_map else base.XML_RELATIVE).parts
     )
     model, data = load_model(plant_xml)
-    # Sin topes de junta en el modelo del FILTRO, como `demo_teleop`
-    # (`base.LIMITES_FILTRO`, ver `blind_variant(joint_limits=)`). El brazo
-    # real descansa en el mismo reposo, link1 = 0 = su tope inferior. Las
-    # consignas siguen limitadas por `JointMap.check_setpoint`.
-    model_b, data_b = blind_variant(blind_xml, joint_limits=base.LIMITES_FILTRO)
+    # No joint stops in the FILTER's model, as in `demo_teleop` (see
+    # `blind_variant(joint_limits=)`). Commands stay limited by `check_setpoint`.
+    model_b, data_b = blind_variant(blind_xml, joint_limits=base.FILTER_LIMITS)
     dt = float(model.opt.timestep)
     nx = state_dim(model_b)
 
@@ -539,231 +443,217 @@ def construir_filtro(
     R_full = make_R(model_b, cfg.imu.sig_acc, cfg.imu.sig_gyro)
     R = R_full[np.ix_(imu_rows, imu_rows)]
 
-    # EL FSR ES UNA FILA MAS DE LA MISMA MUESTRA, al final: las 12 de las
-    # IMUs quedan en las posiciones 0-11 de `z`, asi que `plot_cols` y los
-    # indices del sesgo siguen valiendo. La fila tiene que ser la misma en
-    # la planta y en el filtro: `LiveSimSensor` lee `sensordata` de la
-    # PLANTA con indices del FILTRO.
-    unidad = "N" if imu_kind == "sim" else "mV"
-    if umbral is None:
-        umbral = base.FSR_UMBRAL_N if imu_kind == "sim" else float(fsr_umbral_mv)
-    fila_fsr: int | None = None
-    fila_fsr_planta = -1
+    # THE FSR IS ONE MORE ROW OF THE SAME SAMPLE, at the end: the 12 IMU values
+    # stay at positions 0-11. The row must be the same in plant and filter.
+    unit = "N" if imu_kind == "sim" else "mV"
+    if threshold is None:
+        threshold = base.FSR_THRESHOLD_N if imu_kind == "sim" else float(fsr_threshold_mv)
+    fsr_row: int | None = None
+    fsr_row_plant = -1
     sensor_rows, sensor_R = imu_rows, R
     if fsr:
-        fila_b, fila_p = rows_of(model_b, "fsr_force"), rows_of(model, "fsr_force")
-        if not np.array_equal(fila_b, fila_p):
-            raise SystemExit(f"fsr_force es la fila {fila_b} en el filtro y {fila_p} en la planta")
-        fila_fsr = int(fila_b[0])
-        fila_fsr_planta = int(fila_p[0])
-        sensor_rows = np.r_[imu_rows, fila_fsr]
+        row_b, row_p = rows_of(model_b, "fsr_force"), rows_of(model, "fsr_force")
+        if not np.array_equal(row_b, row_p):
+            raise SystemExit(f"fsr_force is row {row_b} in the filter and {row_p} in the plant")
+        fsr_row = int(row_b[0])
+        fsr_row_plant = int(row_p[0])
+        sensor_rows = np.r_[imu_rows, fsr_row]
         n = imu_rows.size
         sensor_R = np.zeros((n + 1, n + 1))
         sensor_R[:n, :n] = R
         sig = base.SIG_FSR_N if imu_kind == "sim" else SIG_FSR_MV
         sensor_R[n, n] = sig**2
 
-    # Reposo en [0, 0, 0], calentado en el modelo de PLANTA (celda 18). Deja
-    # tambien a `data` en ese equilibrio: la planta arranca ahi.
+    # Rest at [0, 0, 0], warmed up in the PLANT model (cell 18). Also leaves
+    # `data` at that equilibrium: the plant starts there.
     q0 = np.zeros(3)
     x_rest = np.r_[warmup_to_rest(model, data, q0), q0]
     Q = make_Q(model_b, SIG_ALPHA, SIG_ACT_BLIND, SIG_CM)
-    dyn = MujocoDynamics(model_b, data_b, acelerometro=acelerometro)
-    # El reposo esperado con la MISMA h del filtro: el sesgo se mide contra lo
-    # que el filtro va a predecir. Con "completo" es exactamente `h_dyn`.
+    dyn = MujocoDynamics(model_b, data_b, accelerometer=accelerometer)
+    # Expected rest with the filter's OWN h: the bias is measured against what
+    # the filter will predict. With "full" it is exactly `h_dyn`.
     h_rest = (h_dyn(x_rest, np.zeros(model_b.nu), model_b, data_b)
-              if acelerometro == "completo"
+              if accelerometer == "full"
               else dyn.observe(x_rest, np.zeros(model_b.nu))[0])[imu_rows]
-    # El MAPA de solidos: el XML del prop, cargado aparte con su MjData. La
-    # dinamica del filtro sigue sin contacto; el contacto entra solo como
-    # medicion ON/OFF. `umbral_n` es el umbral EN LAS UNIDADES DE LA FILA:
-    # `EKFFSR` solo compara `z[fila] > umbral_n`, y con el FSR real va en mV.
+    # The solids MAP. `threshold_n` is in THE ROW'S UNITS: `EKFFSR` only
+    # compares `z[row] > threshold_n`, and with the real FSR that is mV.
     geo: MujocoContactGeometry | None = None
     pen = 0.0
-    if con_mapa:
+    if with_map:
         pen = base.PEN_ON_M if pen_on is None else float(pen_on)
-        mapa, mapa_data = cargar_mapa(plant_xml, desplazar_mapa_m)
-        geo = MujocoContactGeometry(mapa, mapa_data, nx=nx)
+        map_model, map_data = load_map(plant_xml, map_shift_m)
+        geo = MujocoContactGeometry(map_model, map_data, nx=nx)
         ekf: EKF = EKFFSR(x_rest.copy(), np.diag(P0_DIAG), Q, R_full, dyn, geo,
-                          pen_on=pen, fila_fsr=fila_fsr, umbral_n=umbral)
+                          pen_on=pen, fsr_row=fsr_row, threshold_n=threshold)
     else:
         ekf = EKF(x_rest.copy(), np.diag(P0_DIAG), Q, R_full, dyn)
     ekf.huber = huber
-    if horizonte_s is not None:
-        H = float(horizonte_s)
+    if horizon_s is not None:
+        H = float(horizon_s)
     elif imu_kind == "real":
         H = dt
     else:
         H = float(cfg.time.buffer_horizon_s)
-    # Entero de pasos de 2 ms: con un horizonte en un empate de redondeo la
-    # mitad de las muestras se descarta (demo_teleop, 41 de 58). El epsilon
-    # evita que 0.050/0.002 = 25.000...04 se vuelva 26 pasos.
+    # Whole 2 ms steps: a horizon on a rounding tie discards half the samples.
+    # The epsilon stops 0.050/0.002 = 25.000...04 becoming 26 steps.
     horizon = float(np.ceil(H / dt - 1e-9) * dt)
-    return Filtro(
+    return FilterSetup(
         model=model, data=data, model_b=model_b, data_b=data_b, dt=dt, nx=nx,
         imu_rows=imu_rows, imu_rows_plant=imu_rows_plant, R=R,
-        fila_fsr=fila_fsr, fila_fsr_planta=fila_fsr_planta,
+        fsr_row=fsr_row, fsr_row_plant=fsr_row_plant,
         sensor_rows=sensor_rows, sensor_R=sensor_R, x_rest=x_rest, h_rest=h_rest,
-        geo=geo, ekf=ekf, pen_on=pen, umbral=umbral, unidad=unidad, horizon=horizon,
+        geo=geo, ekf=ekf, pen_on=pen, threshold=threshold, unit=unit, horizon=horizon,
     )
 
 
-Aplicada = tuple[int, Any, Any, float]
-"""Una actualizacion aplicada: (paso del filtro, z[filas], innovacion, NIS)."""
+Applied = tuple[int, Any, Any, float]
+"""One applied update: (filter step, z[rows], innovation, NIS)."""
 
 
-def envolver_update(ekf: EKF, pasos: Callable[[], int]) -> list[Aplicada]:
-    """Anota CADA actualizacion que el filtro aplica. -> la lista; el llamador la vacia.
+def wrap_update(ekf: EKF, steps: Callable[[], int]) -> list[Applied]:
+    """Record EVERY update the filter applies. -> the list; the caller empties it.
 
-    `FilterRunner.ingest` devuelve solo la ULTIMA de las que libera en una
-    llamada, y hasta 2026-12-14 este script contaba eso: `aplicadas` y el NIS
-    perdian las demas (en `demo_teleop.py` eran 47 de 576, 8%). El runner
-    llama a `ekf.update` una vez por medicion aplicada, asi que envolverlo ve
-    todas. `pasos` da los predicts del runner en ese momento: el runner avanza
-    hasta el paso de la muestra ANTES de corregir, asi que es el de la muestra.
-    El rehecho de `analizar_sesion_real.py` usa la misma envoltura.
+    ``FilterRunner.ingest`` returns only the LAST update it releases per call
+    (in ``demo_teleop.py`` 47 of 576 were lost that way). The runner calls
+    ``ekf.update`` once per applied measurement, so wrapping it sees all.
+    ``steps`` gives the runner's predicts at that moment, which is the sample's
+    step. ``analyze_real_session.py`` uses the same wrapper.
     """
-    aplicadas: list[Aplicada] = []
+    applied: list[Applied] = []
     original = ekf.update
 
-    def update_registrado(z: Any, rows: Any, R: Any = None) -> tuple[Any, float]:
+    def recorded_update(z: Any, rows: Any, R: Any = None) -> tuple[Any, float]:
         y, nis = original(z, rows, R)
-        filas = np.asarray(rows, dtype=np.intp)
-        aplicadas.append((int(pasos()), np.asarray(z, dtype=np.float64)[filas].copy(),
-                          np.asarray(y, dtype=np.float64).copy(), float(nis)))
+        idx = np.asarray(rows, dtype=np.intp)
+        applied.append((int(steps()), np.asarray(z, dtype=np.float64)[idx].copy(),
+                        np.asarray(y, dtype=np.float64).copy(), float(nis)))
         return y, nis
 
-    ekf.update = update_registrado  # type: ignore[method-assign]
-    return aplicadas
+    ekf.update = recorded_update  # type: ignore[method-assign]
+    return applied
 
 
-def qpos_de_juntas(q: Any, c_tendon: float) -> Any:
-    """(N, 3) juntas [rot, link1, link2] en rad -> (N, 4) qpos con `act`.
+def qpos_from_joints(q: Any, c_tendon: float) -> Any:
+    """(N, 3) joints [rot, link1, link2] in rad -> (N, 4) qpos with ``act``.
 
-    `act` no se comanda ni se lee: lo fija la igualdad del paralelogramo,
-    link1 + link2 + act = c. `c_tendon` se toma del REPOSO calentado de la
-    planta (`x_rest[1] + x_rest[2] + x_rest[3]`), no del `polycoef` del XML:
-    la igualdad es blanda y bajo gravedad asienta un poco corrida, y la
-    distancia de la cupula tiene que salir de la pose que el modelo realmente
-    tiene.
+    ``act`` is set by the parallelogram equality, link1 + link2 + act = c.
+    ``c_tendon`` comes from the plant's warmed REST (``x_rest[1:4].sum()``), not
+    the XML's ``polycoef``: the equality is soft and settles slightly off under
+    gravity, and the dome distance must come from the pose the model really has.
     """
     qa = np.atleast_2d(np.asarray(q, dtype=np.float64))
     return np.column_stack([qa, c_tendon - qa[:, 1] - qa[:, 2]])
 
 
 @dataclasses.dataclass(frozen=True)
-class Trayectoria:
-    """Un plan de consignas para el banco. `t` es tiempo del PLAN (s, desde 0);
-    en el reloj se recorre a `ritmo` (0.5 = el doble de lento). `q` (N, 3) en
-    rad del modelo."""
+class Trajectory:
+    """A bench setpoint plan. ``t`` is PLAN time (s, from 0), played on the clock
+    at ``pace`` (0.5 = twice as slow). ``q`` (N, 3) in model rad."""
 
-    nombre: str
+    name: str
     t: Any
     q: Any
-    ritmo: float
-    repeticiones: int
+    pace: float
+    repetitions: int
     sha256: str | None
 
     @property
-    def duracion(self) -> float:
-        """Duracion del plan, s de PLAN (en el reloj: `duracion / ritmo`)."""
+    def duration(self) -> float:
+        """Plan duration, PLAN s (on the clock: ``duration / pace``)."""
         return float(self.t[-1])
 
-    def muestra(self, t_plan: float) -> Any:
+    def sample(self, t_plan: float) -> Any:
         return np.array([np.interp(t_plan, self.t, self.q[:, k]) for k in range(3)])
 
 
-def cargar_trayectoria(arg: str, jmap: JointMap, slew_rad_s: float,
-                       repeticiones: int) -> Trayectoria:
-    """`barrido` (T0, sin contacto) o un CSV `t,j1,j2,j3,j4` en grados de la API.
+def load_trajectory(arg: str, jmap: JointMap, slew_rad_s: float,
+                    repetitions: int) -> Trajectory:
+    """``sweep`` (T0, no contact) or a CSV ``t,j1,j2,j3,j4`` in API degrees.
 
-    El formato es el de `data/processed/plan_escaleras.csv`. Revisa ANTES de
-    pedir 'si': el primer punto en home (HOME_TOL_DEG), cada punto por
-    `check_setpoint` (cajas de la API y envolvente J3(J2)), y con repeticiones
-    que el plan termine donde empieza. Fija el ritmo para que la junta mas
-    rapida vaya a `RITMO_MARGEN` del tope de la consigna.
+    The format of ``data/processed/stair_plan.csv``. Checked BEFORE asking 'yes':
+    the first point at home (HOME_TOL_DEG), each point through ``check_setpoint``
+    (API boxes and J3(J2) envelope), and with repetitions that the plan ends
+    where it starts. Sets the pace so the fastest joint runs at ``PACE_MARGIN``
+    of the slew cap.
     """
-    if repeticiones < 1:
-        raise SystemExit(f"--repeticiones tiene que ser >= 1, es {repeticiones}")
-    if arg == "barrido":
-        t, q, _ = sine_sweep(np.asarray(BARRIDO_AMP_DEG), BARRIDO_PERIODO_S,
+    if repetitions < 1:
+        raise SystemExit(f"--repetitions must be >= 1, got {repetitions}")
+    if arg == "sweep":
+        t, q, _ = sine_sweep(np.asarray(SWEEP_AMP_DEG), SWEEP_PERIOD_S,
                              1.0 / STREAM_RATE_HZ)
-        nombre, sha = "barrido", None
+        name, sha = "sweep", None
     else:
         path = Path(arg)
         if not path.exists():
             path = repo_root() / arg
         if not path.exists():
-            raise SystemExit(f"no existe la trayectoria {arg}")
+            raise SystemExit(f"no such trajectory: {arg}")
         raw = path.read_bytes()
-        cabeza = raw.decode("utf-8").splitlines()[0].replace(" ", "")
-        if not cabeza.startswith("t,j1,j2,j3"):
-            raise SystemExit(f"{path.name}: la cabecera es {cabeza!r}, se espera t,j1,j2,j3,j4")
+        head = raw.decode("utf-8").splitlines()[0].replace(" ", "")
+        if not head.startswith("t,j1,j2,j3"):
+            raise SystemExit(f"{path.name}: the header is {head!r}, expected t,j1,j2,j3,j4")
         a = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
         t = a[:, 0] - a[0, 0]
         q = jmap.to_model_rad(a[:, 1:5] if a.shape[1] >= 5 else
                               np.column_stack([a[:, 1:4], np.zeros(len(a))]))
-        nombre, sha = str(path), hashlib.sha256(raw).hexdigest()
+        name, sha = str(path), hashlib.sha256(raw).hexdigest()
     if len(t) < 2 or np.any(np.diff(t) <= 0.0):
-        raise SystemExit(f"{nombre}: los tiempos tienen que crecer estrictamente")
+        raise SystemExit(f"{name}: times must increase strictly")
     api = jmap.to_api_deg(q)[:, :3]
     home = jmap.to_api_deg(np.zeros(3))[0, :3]
     if np.max(np.abs(api[0] - home)) > HOME_TOL_DEG:
-        raise SystemExit(f"{nombre}: arranca en {np.round(api[0], 2).tolist()} grados, no en"
-                         f" home (tolerancia {HOME_TOL_DEG}): el lazo arranca en home.")
-    if repeticiones > 1 and np.max(np.abs(api[-1] - api[0])) > HOME_TOL_DEG:
-        raise SystemExit(f"{nombre}: termina en {np.round(api[-1], 2).tolist()} grados, lejos"
-                         " de donde empieza; no se puede repetir.")
+        raise SystemExit(f"{name}: starts at {np.round(api[0], 2).tolist()} degrees, not at"
+                         f" home (tolerance {HOME_TOL_DEG}): the loop starts at home.")
+    if repetitions > 1 and np.max(np.abs(api[-1] - api[0])) > HOME_TOL_DEG:
+        raise SystemExit(f"{name}: ends at {np.round(api[-1], 2).tolist()} degrees, far"
+                         " from where it starts; it cannot repeat.")
     for i, qi in enumerate(q):
         try:
             jmap.check_setpoint(qi)
         except ValueError as e:
-            raise SystemExit(f"{nombre}: el punto {i} (t = {t[i]:.2f} s) no pasa: {e}") from e
-    v_pico = float(np.max(np.abs(np.diff(q, axis=0)) / np.diff(t)[:, None]))
-    ritmo = min(1.0, RITMO_MARGEN * slew_rad_s / v_pico) if v_pico > 0 else 1.0
-    return Trayectoria(nombre=nombre, t=t, q=q, ritmo=ritmo, repeticiones=int(repeticiones),
-                       sha256=sha)
+            raise SystemExit(f"{name}: point {i} (t = {t[i]:.2f} s) fails: {e}") from e
+    v_peak = float(np.max(np.abs(np.diff(q, axis=0)) / np.diff(t)[:, None]))
+    pace = min(1.0, PACE_MARGIN * slew_rad_s / v_peak) if v_peak > 0 else 1.0
+    return Trajectory(name=name, t=t, q=q, pace=pace, repetitions=int(repetitions),
+                      sha256=sha)
 
 
-def revisar_trayectoria(tray: Trayectoria, prop: str) -> float:
-    """Cada punto dentro de `ctrlrange` (si no, el lazo lo recortaria callado),
-    y la distancia minima cupula-solido del plan, m (NaN sin mapa).
+def check_trajectory(traj: Trajectory, prop: str) -> float:
+    """Every point inside ``ctrlrange`` (otherwise the loop would clip it
+    silently), and the plan's minimum dome-solid distance, m (NaN without a map).
 
-    Sin prop del FSR no hay cupula ni mapa; ahi `ctrlrange` es lo unico. Con el
-    barrido (T0) una distancia menor que `BARRIDO_D_MIN_M` aborta: el control
-    sin contacto no puede rozar nada.
+    For the sweep (T0), a distance below ``SWEEP_D_MIN_M`` aborts: the no-contact
+    control must not graze anything.
     """
     plant_xml = resolve_repo_path(*base.PROP_MODELS[prop].parts)
     model, data = load_model(plant_xml)
     rng = np.asarray(model.actuator_ctrlrange[:3], dtype=np.float64)
-    fuera = (tray.q < rng[:, 0] - 1e-9) | (tray.q > rng[:, 1] + 1e-9)
-    if fuera.any():
-        i = int(np.flatnonzero(fuera.any(axis=1))[0])
-        raise SystemExit(f"{tray.nombre}: el punto {i} sale de ctrlrange del XML")
+    out = (traj.q < rng[:, 0] - 1e-9) | (traj.q > rng[:, 1] + 1e-9)
+    if out.any():
+        i = int(np.flatnonzero(out.any(axis=1))[0])
+        raise SystemExit(f"{traj.name}: point {i} leaves the XML's ctrlrange")
     if prop not in base.FSR_PROPS:
         return float("nan")
     q0 = np.zeros(3)
     x_rest = warmup_to_rest(model, data, q0)
     nv = int(model.nv)
     c = float(x_rest[1] + x_rest[2] + x_rest[3])
-    mapa, mapa_data = load_model(plant_xml)
-    geo = MujocoContactGeometry(mapa, mapa_data, nx=2 * nv)
-    qpos = qpos_de_juntas(tray.q, c)
+    map_model, map_data = load_model(plant_xml)
+    geo = MujocoContactGeometry(map_model, map_data, nx=2 * nv)
+    qpos = qpos_from_joints(traj.q, c)
     d = np.array([geo.distance(np.r_[qp, np.zeros(nv)])[0] for qp in qpos])
     d_min = float(d.min())
-    if tray.nombre == "barrido" and d_min < BARRIDO_D_MIN_M:
-        raise SystemExit(f"el barrido pasa a {d_min * 1e3:.1f} mm de un solido (minimo"
-                         f" {BARRIDO_D_MIN_M * 1e3:.0f} mm): no es un control sin contacto")
+    if traj.name == "sweep" and d_min < SWEEP_D_MIN_M:
+        raise SystemExit(f"the sweep passes {d_min * 1e3:.1f} mm from a solid (minimum"
+                         f" {SWEEP_D_MIN_M * 1e3:.0f} mm): not a no-contact control")
     return d_min
 
 
 def check_ctrlrange_inside_api(jmap: JointMap, ctrl_range: Any) -> None:
-    """Falla si algun extremo de `ctrlrange` (rad) cae fuera de la API (grados).
+    """Fail if any ``ctrlrange`` end (rad) falls outside the API (degrees).
 
-    `ctrlrange` es la caja que recorta las teclas (la envolvente J3(J2) va
-    despues), asi que tiene que caer dentro de la API. Hoy: rot +-159.9 dentro
-    de +-162, link1 0..90 dentro de -2..90, link2 -91.99..59.6 dentro de
-    -92..60 -- el piso de link2 esta a 0.01 grados del de la API a proposito.
+    Today: rot +-159.9 inside +-162, link1 0..90 inside -2..90, link2 -91.99..59.6
+    inside -92..60 (link2's floor is 0.01 degrees from the API's, on purpose).
     """
     for j, api_id in enumerate(jmap.api_ids):
         lo, hi = jmap.api_limits_deg[api_id]
@@ -771,54 +661,53 @@ def check_ctrlrange_inside_api(jmap: JointMap, ctrl_range: Any) -> None:
             deg = float(np.rad2deg(v) * jmap.signs[j] + jmap.offsets_deg[j])
             if not lo - 1e-9 <= deg <= hi + 1e-9:
                 raise SystemExit(
-                    f"ctrlrange de {jmap.names[j]} llega a {deg:.2f} grados, fuera de"
-                    f" la API [{lo}, {hi}]. Nada se manda."
+                    f"ctrlrange of {jmap.names[j]} reaches {deg:.2f} degrees, outside"
+                    f" the API [{lo}, {hi}]. Nothing is sent."
                 )
 
 
 def jmap_with_envelope(real_arm: bool) -> JointMap:
-    """`JMAP` con la envolvente J3(J2) medida, o sin ella si no hay archivo.
+    """``JMAP`` with the measured J3(J2) envelope, or without it if there is no file.
 
-    Con el brazo real la envolvente es OBLIGATORIA y tiene que estar lista (dos
-    grabaciones por lado: el margen es la dispersion entre ellas). Se revisa
-    ACA, antes de la lista de chequeo, para no pedir 'si' y fallar despues;
-    `MyPalletizerArm` lo vuelve a revisar antes de abrir el puerto. En el
-    ensayo se usa aunque no este lista, y sin archivo se sigue solo con las
-    cajas de la API, avisando.
+    With the real arm the envelope is MANDATORY and must be ready (two recordings
+    per side: the margin is their spread). Checked HERE, before the checklist, so
+    as not to ask 'yes' and fail later. The dry run uses it even if not ready.
+
+    The fit's known trap: every hand recording so far came out with the max/min
+    labels INVERTED, because the side of the arm that feels "up" is negative J3
+    in the API. The fit cell in ``notebooks/Palletizer.ipynb`` refuses to export
+    in that case.
     """
     path = resolve_repo_path(*ENVELOPE_RELATIVE, must_exist=False)
     if not path.exists():
         if real_arm:
-            raise SystemExit(f"falta {path}: con el brazo real la envolvente J3(J2) es"
-                             " obligatoria. Correr el ajuste de notebooks/Palletizer.ipynb.")
-        print(f"AVISO: no esta {path.name}; el ensayo usa solo las cajas de la API.")
+            raise SystemExit(f"missing {path}: the J3(J2) envelope is mandatory with the"
+                             " real arm. Run the fit in notebooks/Palletizer.ipynb.")
+        print(f"WARNING: no {path.name}; the dry run uses only the API boxes.")
         return JMAP
     env = CoupledLimit.from_csv(path)
     if not env.ready:
         if real_arm:
-            raise SystemExit(f"la envolvente J3(J2) no esta lista para el brazo real:"
-                             f" {env.not_ready_reason}. Repetir las grabaciones"
-                             " (docs/j2j3_envelope_handoff.md). Nada se movio.")
-        print(f"AVISO: envolvente no lista para el brazo real ({env.not_ready_reason});"
-              " el ensayo la usa igual.")
+            raise SystemExit(f"the J3(J2) envelope is not ready for the real arm:"
+                             f" {env.not_ready_reason}. Repeat the recordings."
+                             " Nothing moved.")
+        print(f"WARNING: envelope not ready for the real arm ({env.not_ready_reason});"
+              " the dry run uses it anyway.")
     lo, hi = env.driver_span_deg
-    print(f"envolvente J3(J2) de {path.name}: J2 medido en [{lo:.1f}, {hi:.1f}] grados")
+    print(f"J3(J2) envelope from {path.name}: J2 measured over [{lo:.1f}, {hi:.1f}] degrees")
     return dataclasses.replace(JMAP, coupled=env)
 
 
 class TeleopReal:
-    """Estado de una sesion sobre el brazo real. La misma forma que `Teleop`.
+    """State of a session on the real arm. Same shape as ``Teleop``.
 
-    Expone lo que `demo_teleop.build_panel` lee -- `target`, `ctrl`,
-    `ctrl_range`, `held`, `level`, `step_mode`, `q_true`, `q_est`, `nudge`,
-    `set_target`, `stop`, `home`, `on_key` -- asi el panel anda sin cambios.
+    Exposes what ``demo_teleop.build_panel`` reads (``target``, ``ctrl``,
+    ``ctrl_range``, ``held``, ``level``, ``step_mode``, ``q_true``, ``q_est``,
+    ``nudge``, ``set_target``, ``stop``, ``home``, ``on_key``).
 
-    UNA base de tiempo, `clock()` en segundos absolutos de `perf_counter`,
-    porque eso es lo que sella `SerialIMUSensor`. El demo simulado usa el
-    tiempo de la simulacion; aca eso pondria cada muestra real en el pasado o
-    en el futuro por la diferencia entre las dos bases.
-
-    `clock` y `sleep` se inyectan para poder ensayar sin pantalla ni hardware.
+    ONE time base, ``clock()`` in absolute ``perf_counter`` seconds, because that
+    is what ``SerialIMUSensor`` stamps. ``clock`` and ``sleep`` are injected for
+    headless dry runs.
     """
 
     def __init__(
@@ -833,19 +722,19 @@ class TeleopReal:
         slew_rad_s: float = SLEW_RAD_S,
         prop: str = "none",
         fsr: bool = False,
-        fsr_umbral_mv: float = FSR_UMBRAL_MV,
-        trayectoria: Trayectoria | None = None,
+        fsr_threshold_mv: float = FSR_THRESHOLD_MV,
+        trajectory: Trajectory | None = None,
         clock: Callable[[], float] = time.perf_counter,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        """`prop`, `fsr`, `imu`, `fsr_umbral_mv`: los de `construir_filtro`.
-        `trayectoria`: un plan de banco; con el, las teclas de junta no mueven
-        nada y X / home lo abortan (ver `_seguir_trayectoria`)."""
+        """``prop``, ``fsr``, ``imu``, ``fsr_threshold_mv``: as in ``build_filter``.
+        ``trajectory``: a bench plan; with it the joint keys move nothing and
+        X / home abort it (see ``_follow_trajectory``)."""
         if real_arm and slew_rad_s > SLEW_MAX_REAL:
-            raise SystemExit(f"--slew {slew_rad_s} > {SLEW_MAX_REAL} rad/s con el brazo real")
+            raise SystemExit(f"--slew {slew_rad_s} > {SLEW_MAX_REAL} rad/s with the real arm")
         self.arm = arm
-        # El mapa del BRAZO, no el `JMAP` del modulo: es el que lleva la
-        # envolvente (si se cargo) y el que `send` revisa de verdad.
+        # The ARM's map, not the module's `JMAP`: it carries the envelope and is
+        # what `send` really checks.
         self.jmap = arm.jmap
         self.real_arm = bool(real_arm)
         self.clock = clock
@@ -856,19 +745,16 @@ class TeleopReal:
         cfg = load_config()
         self.cfg = cfg
         self.prop = prop
-        # Sesgo en CERO: se resta aparte. Con el FSR real el decodificador lee
-        # tambien `FSR.v_mv`; en el ensayo la fila sale de la planta, pero se
-        # usa el mismo para que el CSV de la sesion tenga sus nombres.
-        # El montaje solo con la IMU real: la simulada sale de la planta, ya en
-        # el marco del sitio.
-        self.montaje, self.montaje_info = cargar_montaje(imu)
-        self.decoder = (decoder_con_fsr(cfg.imu, self.montaje) if fsr
-                        else decoder_imu(cfg.imu, self.montaje))
-        # Modelos, filas, R, reposo y filtro: `construir_filtro`, la MISMA
-        # funcion con que `analizar_sesion_real.py` rehace la sesion.
-        f = construir_filtro(cfg, prop=prop, fsr=fsr, imu_kind=imu,
-                             fsr_umbral_mv=fsr_umbral_mv)
-        self.filtro = f
+        # Bias at ZERO in the decoder: it is subtracted separately. Mounting only
+        # with the real IMU: the simulated one is already in the site frame.
+        self.mounting, self.mounting_info = load_mounting(imu)
+        self.decoder = (decoder_with_fsr(cfg.imu, self.mounting) if fsr
+                        else imu_decoder(cfg.imu, self.mounting))
+        # Models, rows, R, rest and filter: `build_filter`, the SAME function
+        # `analyze_real_session.py` replays with.
+        f = build_filter(cfg, prop=prop, fsr=fsr, imu_kind=imu,
+                         fsr_threshold_mv=fsr_threshold_mv)
+        self.filter = f
         self.model, self.data = f.model, f.data
         self.model_b, self.data_b = f.model_b, f.data_b
         self.dt = f.dt
@@ -876,18 +762,18 @@ class TeleopReal:
         self.imu_rows = f.imu_rows
         self.imu_rows_plant = f.imu_rows_plant
         self.R = f.R
-        self.fila_fsr = f.fila_fsr
-        self.fila_fsr_planta = f.fila_fsr_planta
-        self.unidad_fsr = f.unidad
-        self.umbral_fsr = f.umbral
+        self.fsr_row = f.fsr_row
+        self.fsr_row_plant = f.fsr_row_plant
+        self.fsr_unit = f.unit
+        self.fsr_threshold = f.threshold
         sensor_rows, sensor_R = f.sensor_rows, f.sensor_R
-        if self.fila_fsr is not None:
-            bloques = [s for s, _ in self.decoder.blocks]
-            if not np.array_equal(sensor_rows, rows_of(self.model_b, *bloques)):
-                raise SystemExit("el decodificador con FSR no sigue el orden de las filas")
+        if self.fsr_row is not None:
+            blocks = [s for s, _ in self.decoder.blocks]
+            if not np.array_equal(sensor_rows, rows_of(self.model_b, *blocks)):
+                raise SystemExit("the FSR decoder does not follow the row order")
         self.sensor_rows = sensor_rows
-        # Columnas a graficar dentro del vector de 12, en el orden que espera
-        # `LivePlots` (link, despues tipo, despues eje), buscadas por NOMBRE.
+        # Columns to plot within the 12-vector, in `LivePlots`' order (link, then
+        # kind, then axis), found by NAME.
         self.plot_cols = np.array([
             int(np.flatnonzero(self.imu_rows == r)[0])
             for link in LINKS for kind in KINDS
@@ -899,23 +785,22 @@ class TeleopReal:
         self.q0 = np.zeros(3)
         self.x_rest = f.x_rest
         self.h_rest = f.h_rest
-        # link1 + link2 + act en el reposo: la igualdad del paralelogramo tal
-        # como asienta (`qpos_de_juntas`). Para la distancia de una pose leida.
+        # link1 + link2 + act at rest: the parallelogram equality as it settles.
         self.c_tendon = float(self.x_rest[1] + self.x_rest[2] + self.x_rest[3])
         self.geo = f.geo
         self.ekf = f.ekf
         self.pen_on = f.pen_on
         self.horizon = f.horizon
         self.runner: FilterRunner | None = None
-        # Cada actualizacion aplicada, de `envolver_update`; `step` la vacia.
-        self._aplicadas = envolver_update(
+        # Every applied update, from `wrap_update`; `step` empties it.
+        self._applied = wrap_update(
             self.ekf, lambda: self.runner.steps if self.runner is not None else 0)
 
         self.ctrl_range = np.asarray(self.model.actuator_ctrlrange[:3], dtype=np.float64)
         check_ctrlrange_inside_api(self.jmap, self.ctrl_range)
         self.ctrl = self.q0.copy()
         self.target = self.q0.copy()
-        # Con el brazo real se arranca en finura 3 (0.1 rad/s, pasos de 0.5 grados).
+        # With the real arm start at level 3 (0.1 rad/s, 0.5 degree steps).
         self.level = 2 if self.real_arm else 0
         self.step_mode = False
         self.held: dict[int, float] = {}
@@ -928,21 +813,22 @@ class TeleopReal:
                 latency_s=SIM_IMU_LATENCY_S, seed=0, clock=self.clock, keep_truth=False,
             )
         elif imu == "real":
-            # Como la celda 9: sellos de LLEGADA, el firmware no manda tiempo.
-            # Con FSR, `FSR.v_mv` sale de la MISMA linea y con el mismo sello.
+            # ARRIVAL stamps: the firmware sends no time. With the FSR, `FSR.v_mv`
+            # comes on the SAME line with the same stamp.
             self.sensor = SerialIMUSensor(
                 imu_port, self.decoder, sensor_rows, sensor_R, fmt=cfg.imu.fmt,
                 clock=ArrivalClock(0.0), transport=imu_transport,
                 on_text=lambda s: print(f"[IMU] {s}"),
             )
         else:
-            raise ValueError(f"imu debe ser 'sim' o 'real', no {imu!r}")
+            raise ValueError(f"imu must be 'sim' or 'real', not {imu!r}")
 
-        # Con FSR, el ultimo elemento es el nivel de reposo del FSR (ver `prepare`).
+        # With the FSR, the last element is the FSR rest level (see `prepare`).
         self.bias = np.zeros(sensor_rows.size)
-        self.fsr_reposo = float("nan")
+        self.fsr_rest = float("nan")
         self.cal: Any = None
-        self.intentos_reposo: list[str] = []   # la nota de cada ventana de reposo
+        self.rest_attempts: list[str] = []      # the note of each rest window
+        self.rest_tilt_deg: dict[str, float] | None = None
         self.log = MeasurementLog()
         self.t0 = float("nan")
         self.t_plant = float(self.clock())
@@ -957,200 +843,182 @@ class TeleopReal:
         self.applied = 0
         self.updates: list[tuple[float, Any, float]] = []
         self.meas_new: list[tuple[float, Any]] = []
-        # Lo del ULTIMO tick, para `registro_teleop_real.RegistroReal`:
-        # (paso, sello del paso, z, innovacion, NIS) por actualizacion aplicada,
-        # (sello, Contacto) por lectura del FSR que paso por `EKFFSR.update`,
-        # (t, q rad, ms que tardo `send`) por consigna y las lecturas del brazo.
-        self.actualizaciones_tick: list[tuple[int, float, Any, Any, float]] = []
-        self.contactos_tick: list[tuple[float, Any]] = []
-        self.envios_tick: list[tuple[float, Any, float]] = []
-        self.lecturas_tick: list[Any] = []
+        # The LAST tick's, for `teleop_log_real.RealSessionLog`:
+        # (step, step stamp, z, innovation, NIS) per applied update,
+        # (stamp, Contact) per FSR reading through `EKFFSR.update`,
+        # (t, q rad, `send` ms) per setpoint, and the arm readings.
+        self.tick_updates: list[tuple[int, float, Any, Any, float]] = []
+        self.tick_contacts: list[tuple[float, Any]] = []
+        self.tick_sends: list[tuple[float, Any, float]] = []
+        self.tick_reads: list[Any] = []
 
-        # UN candado para el brazo: `send` (hilo de Qt) y `read` (el hilo de
-        # `LectorBrazo`). pymycobot ya serializa sus mensajes con el suyo, pero
-        # `DryRunArm.read` muta su estado y no tiene candado.
+        # ONE lock for the arm: `send` (Qt thread) and `read` (`ArmReader`'s
+        # thread). `DryRunArm.read` mutates its state and has no lock of its own.
         self.arm_lock = threading.Lock()
-        self.t_fin_envio = -float("inf")     # base de self.clock; ver send_if_due
-        self.lector: Any = None      # un `LectorBrazo`, si se lee el brazo
-        self.lectura_home: Any = None    # la ultima lectura del homing, grados API
+        self.t_send_end = -float("inf")     # self.clock base; see send_if_due
+        self.reader: Any = None             # an `ArmReader`, if the arm is read
+        self.home_reading: Any = None       # last homing reading, API degrees
 
-        # Trayectoria de banco. Estados: espera -> pase -> (pausa -> pase)* ->
-        # cola -> fin; `abortada` si X, home o una falla la cortan.
-        self.tray = trayectoria
-        self.tray_estado = "ninguna" if trayectoria is None else "espera"
-        self.tray_pase = 0
-        self._t_estado = float("nan")
-        self.tray_recortes = 0       # ticks en que el plan cayo fuera y se recorto
-        self.tray_frenados = 0       # ticks en que la rampa no alcanzo al plan
-        # El instante del ultimo tick, s absolutos. `demo_teleop._pintar_cupula`
-        # lo compara con `t_ultima`, que esta en la misma base.
+        # Bench trajectory. States: wait -> pass -> (pause -> pass)* -> tail ->
+        # done; `aborted` if X, home or a fault cut it.
+        self.traj = trajectory
+        self.traj_state = "none" if trajectory is None else "wait"
+        self.traj_pass = 0
+        self._t_state = float("nan")
+        self.traj_clips = 0      # ticks where the plan fell outside and was clipped
+        self.traj_holds = 0      # ticks where the ramp could not keep up with the plan
+        # The last tick's instant, absolute s. `demo_teleop.paint_dome` compares
+        # it with `t_last`, in the same base.
         self.t = float("nan")
 
-        # Contacto, en el ULTIMO tick (solo con mapa). Los mismos nombres que
-        # `demo_teleop.Teleop`, porque `_texto_contacto` y `_pintar_cupula` se
-        # importan de ahi. Distancias en m, negativas adentro; la lectura del
-        # FSR en `unidad_fsr`, ya sin el nivel de reposo.
-        self.fsr_medido: list[tuple[float, float]] = []      # (sello, lectura)
-        self.correcciones: list[tuple[float, bool, float]] = []   # (t, ON?, d antes)
-        self.fuerza_planta = float("nan")
-        self.fsr_ultimo = float("nan")
-        self.d_planta = float("nan")
+        # Contact state of the LAST tick (map only). Same names as
+        # `demo_teleop.Teleop`, because `contact_text` and `paint_dome` come from
+        # there. Distances in m, negative inside; the FSR reading in `fsr_unit`,
+        # rest level removed.
+        self.fsr_measured: list[tuple[float, float]] = []        # (stamp, reading)
+        self.corrections: list[tuple[float, bool, float]] = []   # (t, ON?, d before)
+        self.plant_force = float("nan")
+        self.fsr_last = float("nan")
+        self.d_plant = float("nan")
         self.d_est = float("nan")
         self.n_on = 0
         self.n_off = 0
-        self.t_ultima: tuple[float, bool] | None = None
+        self.t_last: tuple[float, bool] | None = None
 
-    # -- arranque -----------------------------------------------------------
+    # -- start --------------------------------------------------------------
 
     def prepare(self) -> None:
-        """IMU -> homing -> reposo -> sesgo -> t0. Bloquea; corre antes del lazo.
+        """IMU -> homing -> rest -> bias -> t0. Blocks; runs before the loop.
 
-        Aborta (SystemExit) si la IMU no manda nada o si la ventana de reposo no
-        es valida: una calibracion invalida viene con sesgo CERO y parece exito.
+        Aborts (SystemExit) if the IMU sends nothing or no rest window is valid:
+        an invalid calibration comes with a ZERO bias and looks like success.
         """
         if self.imu_kind == "real":
             self.sensor.start()
             if not self.sensor.wait_first(IMU_WAIT_S):
-                pista = ""
-                if self.fila_fsr is not None and self.sensor.rejected:
-                    pista = (f" ({self.sensor.rejected} lineas rechazadas: el firmware no"
-                             f" esta mandando {FSR_KEY}? En la consola serie: S_OFF,"
-                             " S_F IMU_0 IMU_1 FSR, S_ON. Sin FSR: --sin-fsr)")
-                raise SystemExit(f"la IMU no mando nada en {IMU_WAIT_S:.0f} s{pista}")
+                hint = ""
+                if self.fsr_row is not None and self.sensor.rejected:
+                    hint = (f" ({self.sensor.rejected} lines rejected: is the firmware"
+                            f" sending {FSR_KEY}? On the serial console: S_OFF,"
+                            " S_F IMU_0 IMU_1 FSR, S_ON. Without FSR: --no-fsr)")
+                raise SystemExit(f"the IMU sent nothing in {IMU_WAIT_S:.0f} s{hint}")
         self._home_arm()
-        self._collect(SETTLE_S)           # lo del homing se descarta
+        self._collect(SETTLE_S)           # homing samples are discarded
 
         n_imu = self.imu_rows.size
-        t_limite = float(self.clock()) + REST_TIMEOUT_S
-        self.intentos_reposo = []
+        t_limit = float(self.clock()) + REST_TIMEOUT_S
+        self.rest_attempts = []
         while True:
             t, Z = self._collect(REST_WINDOW_S)
             if len(t) < MIN_REST_SAMPLES:
-                raise SystemExit(f"reposo: {len(t)} muestras en {REST_WINDOW_S} s, hacen"
-                                 f" falta {MIN_REST_SAMPLES}. La IMU no esta mandando.")
+                raise SystemExit(f"rest: {len(t)} samples in {REST_WINDOW_S} s,"
+                                 f" {MIN_REST_SAMPLES} needed. The IMU is not sending.")
             cal = rest_bias(
                 t - t[0], Z[:, :n_imu], expected_rest=self.h_rest, gyro_idx=self.gyro_idx,
                 acc_idx=self.acc_idx, rest_s=np.inf, max_gyro_norm=REST_GYRO_MAX,
                 min_samples=MIN_REST_SAMPLES,
             )
-            # El consejo de `rest_bias` ("Shorten rest_s.") es para una ventana al
-            # principio de un log; aca la ventana es toda la coleccion.
-            nota = str(cal.note).removesuffix(" Shorten rest_s.").rstrip(".")
-            self.intentos_reposo.append(nota)
+            # `rest_bias`'s advice ("Shorten rest_s.") is for a window at the start
+            # of a log; here the window is the whole collection.
+            note = str(cal.note).removesuffix(" Shorten rest_s.").rstrip(".")
+            self.rest_attempts.append(note)
             if cal.valid:
                 break
-            if float(self.clock()) + REST_WINDOW_S > t_limite:
+            if float(self.clock()) + REST_WINDOW_S > t_limit:
                 raise SystemExit(
-                    f"calibracion de reposo INVALIDA en {len(self.intentos_reposo)} ventanas"
-                    f" de {REST_WINDOW_S:g} s ({REST_TIMEOUT_S:g} s); la ultima: {nota}."
-                    " No se sigue: el sesgo seria cero. El brazo no se queda quieto o la"
-                    " IMU esta mal.")
-            print(f"reposo: ventana {len(self.intentos_reposo)} no quieta"
-                  f" ({nota.split(': ', 1)[-1].split(' (')[0]}); se reintenta")
+                    f"INVALID rest calibration in {len(self.rest_attempts)} windows"
+                    f" of {REST_WINDOW_S:g} s ({REST_TIMEOUT_S:g} s); the last: {note}."
+                    " Not continuing: the bias would be zero. The arm is not still or"
+                    " the IMU is wrong.")
+            print(f"rest: window {len(self.rest_attempts)} not still"
+                  f" ({note.split(': ', 1)[-1].split(' (')[0]}); retrying")
         self.cal = cal
         self.bias = np.asarray(cal.bias, dtype=np.float64)
-        self.inclinacion_reposo_deg = self._inclinacion_reposo(Z[:, :n_imu])
-        if self.fila_fsr is not None:
+        self.rest_tilt_deg = self._rest_tilt(Z[:, :n_imu])
+        if self.fsr_row is not None:
             self.bias = np.r_[self.bias, self._fsr_rest(Z[:, n_imu])]
 
         self.sensor.drain()
         self.t0 = float(self.clock())
-        # El reloj del runner es el instante del TICK (`self.t`), congelado
-        # durante el tick, y no el de pared leido en cada `ingest`. La
-        # diferencia son microsegundos en la marca de liberacion, y es lo que
-        # hace la sesion REHACIBLE bit a bit: dados los instantes de los ticks
-        # y las muestras de cada uno (`ticks.csv`, `muestras.csv`), el filtro
-        # es aritmetica. Hasta 2026-12-14 leia la pared, y esa lectura no se
-        # guardaba.
+        # The runner's clock is the TICK's instant (`self.t`), frozen during the
+        # tick, not the wall read at each `ingest`. That is what makes the session
+        # replayable bit for bit: given tick instants and each tick's samples
+        # (`ticks.csv`, `samples.csv`), the filter is arithmetic.
         self.t = self.t0
         self.runner = FilterRunner(self.ekf, t0=self.t0, buffer_horizon=self.horizon,
                                    clock=_FnClock(lambda: self.t), record=False)
         self._t_jog = self.t0
         self._next_send = self.t0
         self._t_last_sent = self.t0
-        self._t_estado = self.t0
+        self._t_state = self.t0
 
-    def _inclinacion_reposo(self, Z: Any) -> dict[str, float]:
-        """Angulo entre la gravedad leida en el reposo y la del modelo, por link, grados.
+    def _rest_tilt(self, Z: Any) -> dict[str, float]:
+        """Angle between the gravity read at rest and the model's, per link, degrees.
 
-        Es lo que el sesgo aditivo va a tapar: bien solo en home, y cada vez peor
-        con la pose. Con la rotacion de montaje al dia queda < `MONTAJE_AVISO_DEG`
-        (en `20261215-184753`, sin rotacion: 4.3 grados en IMU_0). Con la IMU
-        simulada es ~0 y no se imprime.
+        What the additive bias is about to hide: right at home only, worse with
+        pose. With an up-to-date mounting rotation it stays < ``MOUNTING_WARN_DEG``.
+        Measured against the arm's READ-BACK pose, not [0, 0, 0]: homing accepts up
+        to ``HOME_TOL_DEG`` of error (J2 -1.4 degrees in 20261215-193031 gave 0.83 /
+        1.63 degrees against the model's home by itself).
         """
-        # Contra la pose LEIDA del brazo, no contra [0, 0, 0]: el homing acepta
-        # hasta `HOME_TOL_DEG` de error, y en 20261215-193031 quedo J2 en -1.4
-        # grados. Medido contra el home del modelo, eso solo ya daba 0.83 / 1.63
-        # grados y disparaba el aviso con el montaje al dia.
-        esperado = self.h_rest
-        if self.lectura_home is not None:
-            q = JMAP.to_model_rad(self.lectura_home)
+        expected = self.h_rest
+        if self.home_reading is not None:
+            q = JMAP.to_model_rad(self.home_reading)
             nv = int(self.model_b.nv)
             x = np.zeros(self.nx)
-            x[:nv] = qpos_de_juntas(q, self.c_tendon)[0]
+            x[:nv] = qpos_from_joints(q, self.c_tendon)[0]
             x[2 * nv:] = q[0]
-            esperado = self.ekf.dyn.observe(x, np.zeros(self.model_b.nu))[0][self.imu_rows]
+            expected = self.ekf.dyn.observe(x, np.zeros(self.model_b.nu))[0][self.imu_rows]
         out: dict[str, float] = {}
         zm = np.mean(np.asarray(Z, dtype=np.float64), axis=0)
         for link in LINKS:
             i = self.decoder.indices_of([f"{link}_acc"])
-            a, e = zm[i], esperado[i]
+            a, e = zm[i], expected[i]
             c = float(a @ e / (np.linalg.norm(a) * np.linalg.norm(e)))
             out[link] = float(np.rad2deg(np.arccos(np.clip(c, -1.0, 1.0))))
         if self.imu_kind == "real":
             txt = ", ".join(f"{k} {v:.2f}" for k, v in out.items())
-            donde = "la pose leida del brazo" if self.lectura_home is not None else "home"
-            print(f"inclinacion de las IMUs en reposo, despues del montaje y contra {donde}:"
-                  f" {txt} grados")
-            if max(out.values()) > MONTAJE_AVISO_DEG:
-                print(f"AVISO: mas de {MONTAJE_AVISO_DEG:g} grados. Si las IMUs se movieron,"
-                      " re-ajustar con scripts/calibrar_montaje_imu.py: el sesgo de reposo"
-                      " lo tapa en home y el estimado se corre con la pose.")
+            where = "the arm's read-back pose" if self.home_reading is not None else "home"
+            print(f"IMU tilt at rest, after mounting, against {where}: {txt} degrees")
+            if max(out.values()) > MOUNTING_WARN_DEG:
+                print(f"WARNING: more than {MOUNTING_WARN_DEG:g} degrees. If the IMUs moved,"
+                      " re-fit with scripts/calibrate_imu_mounting.py: the rest bias hides"
+                      " it at home and the estimate drifts with pose.")
         return out
 
     def _fsr_rest(self, v: Any) -> float:
-        """Nivel de reposo del FSR (mediana de la ventana), en `unidad_fsr`.
+        """FSR rest level (window median), in ``fsr_unit``.
 
-        Se resta a cada lectura como el sesgo de las IMUs, asi que el umbral es
-        "por encima del reposo": el FSR real lee ~0 mV sin fuerza segun el
-        firmware, pero el banco mostro un piso que depende del registrador
-        (142 mV), y un umbral absoluto lo heredaria. En el ensayo la mediana es
-        ruido (~0 N) y restarla no cambia nada.
-
-        Aborta si alguna muestra del reposo, ya sin ese nivel, pasa el umbral:
-        el FSR estaba siendo apretado o el nivel salta, y en los dos casos el
-        filtro leeria ON con el brazo en el aire.
+        Subtracted from each reading like the IMU bias, so the threshold is "above
+        rest" (the bench showed a logger-dependent floor, 142 mV). Aborts if any
+        rest sample, minus that level, exceeds the threshold: the FSR was pressed
+        or the level jumps, and either way the filter would read ON in the air.
         """
         level = float(np.median(v))
         worst = float(np.max(np.abs(v - level)))
-        if worst > self.umbral_fsr:
+        if worst > self.fsr_threshold:
             raise SystemExit(
-                f"el FSR no estuvo quieto en el reposo: se aparto {worst:.1f}"
-                f" {self.unidad_fsr} de su mediana {level:.1f}, umbral"
-                f" {self.umbral_fsr:g}. No se sigue: leeria ON sin tocar nada."
+                f"the FSR was not quiet at rest: it moved {worst:.1f}"
+                f" {self.fsr_unit} from its median {level:.1f}, threshold"
+                f" {self.fsr_threshold:g}. Not continuing: it would read ON untouched."
             )
-        self.fsr_reposo = level
-        print(f"FSR en reposo: {level:.1f} {self.unidad_fsr} (se resta; mayor desvio"
-              f" {worst:.1f}, umbral ON {self.umbral_fsr:g} {self.unidad_fsr} sobre el reposo)")
+        self.fsr_rest = level
+        print(f"FSR at rest: {level:.1f} {self.fsr_unit} (subtracted; worst deviation"
+              f" {worst:.1f}, ON threshold {self.fsr_threshold:g} {self.fsr_unit} above rest)")
         return level
 
     def _home_arm(self) -> None:
-        """Homing a [0, 0, 0] a velocidad 30, y NO se sigue hasta VERLO llegar.
+        """Homing to [0, 0, 0] at speed 30, and NOT continuing until SEEN arriving.
 
-        El primer movimiento puede ser el mas grande de la sesion: el brazo
-        arranca donde este. Se manda como el notebook -- `sync_send_angles` si
-        el transporte lo tiene, un `send` comun si no (`DryRunArm`, pruebas) --
-        pero **esa llamada no alcanza como confirmacion**. En pymycobot 4.0.7,
-        `MyPalletizer260.sync_send_angles` manda y sale del bucle en cuanto
-        `is_moving()` da 0, y devuelve 1 SIEMPRE, incluso por timeout. Con
-        ~0.4 s de cola en el firmware, el primer `is_moving()` puede llegar
-        antes de que el brazo arranque y volver al instante. Por eso la llegada
-        se verifica aparte, leyendo los angulos (`_wait_home`).
+        Sent like the notebook (``sync_send_angles`` if the transport has it, a
+        plain ``send`` otherwise), but **that call is no confirmation**: in
+        pymycobot 4.0.7 it returns as soon as ``is_moving()`` reads 0, and always
+        returns 1. With ~0.4 s of firmware queue the first ``is_moving()`` can come
+        before the arm starts. Arrival is verified separately (``_wait_home``).
         """
-        # `check_setpoint` y no `to_api_deg`: `sync_send_angles` va directo al
-        # transporte, sin pasar por `send`, asi que la guarda se corre aca.
+        # `check_setpoint`, not `to_api_deg`: `sync_send_angles` bypasses `send`.
         api = self.jmap.check_setpoint(self.q0)
-        print(f"homing a {api[:3].tolist()} grados, velocidad {HOMING_SPEED} ...")
+        print(f"homing to {api[:3].tolist()} degrees, speed {HOMING_SPEED} ...")
         mc = getattr(self.arm, "mc", None)
         if mc is not None and hasattr(mc, "sync_send_angles"):
             mc.sync_send_angles([float(d) for d in api], HOMING_SPEED)
@@ -1159,44 +1027,38 @@ class TeleopReal:
         self._wait_home(api)
 
     def _wait_home(self, api: Any) -> None:
-        """Lee los angulos hasta que las tres juntas esten a HOME_TOL_DEG de
-        `api`, HOME_STABLE_READS lecturas seguidas. Si no pasa en HOME_TIMEOUT_S,
-        aborta: el filtro arranca suponiendo esa pose, y un lazo que empieza con
-        el brazo en otro lado manda consignas desde un lugar equivocado.
-
-        Varias lecturas seguidas, no una: cubre los ~0.4 s en que el brazo
-        todavia no arranco (si arranca lejos, el error es grande y se espera) y
-        una lectura suelta buena en medio del movimiento. Una respuesta mala de
-        `get_angles` (`-1`, corta) cuenta como "sin lectura", nunca como llegada.
-        Abortar no deja nada raro en el brazo: ya tiene mandado ir a home.
+        """Read angles until all three joints are within HOME_TOL_DEG of ``api`` for
+        HOME_STABLE_READS reads in a row; abort after HOME_TIMEOUT_S. Several
+        reads, not one: they cover the ~0.4 s before the arm starts and a lone good
+        read mid-motion. A bad ``get_angles`` reply counts as "no reading".
         """
         t_end = float(self.clock()) + HOME_TIMEOUT_S
         good = 0
         last: Any = None
         while good < HOME_STABLE_READS:
             if float(self.clock()) > t_end:
-                seen = ("sin lectura valida de get_angles" if last is None else
-                        f"ultimo error {np.max(np.abs(last[:3] - api[:3])):.1f} grados,"
-                        f" angulos {np.round(last[:3], 1).tolist()}")
+                seen = ("no valid get_angles reading" if last is None else
+                        f"last error {np.max(np.abs(last[:3] - api[:3])):.1f} degrees,"
+                        f" angles {np.round(last[:3], 1).tolist()}")
                 raise SystemExit(
-                    f"el brazo NO llego a home en {HOME_TIMEOUT_S:.0f} s ({seen}). No se"
-                    f" sigue. Tolerancia {HOME_TOL_DEG} grados por junta."
+                    f"the arm did NOT reach home in {HOME_TIMEOUT_S:.0f} s ({seen})."
+                    f" Not continuing. Tolerance {HOME_TOL_DEG} degrees per joint."
                 )
             self._sleep(HOME_POLL_S)
             with self.arm_lock:
                 a = self.arm.read()
-            self.lectura_home = None if a is None else np.asarray(a, dtype=np.float64)
+            self.home_reading = None if a is None else np.asarray(a, dtype=np.float64)
             if a is None:
                 good = 0
                 continue
             last = np.asarray(a, dtype=np.float64)
             err = float(np.max(np.abs(last[:3] - api[:3])))
             good = good + 1 if err <= HOME_TOL_DEG else 0
-        print(f"en home: {np.round(last[:3], 2).tolist()} grados"
+        print(f"at home: {np.round(last[:3], 2).tolist()} degrees"
               f" (error {np.max(np.abs(last[:3] - api[:3])):.2f})")
 
     def _collect(self, seconds: float) -> tuple[Any, Any]:
-        """Junta `seconds` de muestras crudas. -> (t absolutos, Z sin sesgo restado)."""
+        """Gather ``seconds`` of raw samples. -> (absolute t, Z without bias removed)."""
         t_end = float(self.clock()) + seconds
         ts: list[float] = []
         zs: list[Any] = []
@@ -1211,13 +1073,13 @@ class TeleopReal:
         Z = np.array(zs) if zs else np.empty((0, self.sensor_rows.size))
         return np.array(ts), Z
 
-    # -- teclado (la misma interfaz que Teleop) -----------------------------
+    # -- keyboard (same interface as Teleop) ----------------------------------
 
     def on_key(self, code: int) -> None:
-        """Una tecla que no es de junta (finura, M, X, P, O). Las de junta de la
-        ventana van por `demo_teleop.presionar`/`soltar`, con suelta. La rama de
-        `KEYMAP` de aca es para quien llame SIN suelta (lo era el visor pasivo):
-        con el brazo real da UN PASO y nunca deja la junta trabada."""
+        """A non-joint key (level, M, X, P, O). Joint keys from the window go
+        through ``demo_teleop.press``/``release``. The ``KEYMAP`` branch is for
+        callers WITHOUT release events: with the real arm it takes ONE step and
+        never latches a joint."""
         if code in base.KEYMAP:
             idx, sign = base.KEYMAP[code]
             if self.step_mode or self.real_arm:
@@ -1238,18 +1100,18 @@ class TeleopReal:
 
     @property
     def jog_rad_s(self) -> float:
-        """La velocidad del nivel, recortada al tope: el objetivo nunca se le
-        adelanta a la consigna, asi que al soltar el brazo frena donde iba."""
-        return min(base.NIVELES[self.level][0], self.slew_rad_s)
+        """The level's speed, capped at the slew: the target never runs ahead of
+        the setpoint, so on release the arm stops where it was going."""
+        return min(base.LEVELS[self.level][0], self.slew_rad_s)
 
     @property
     def step_deg(self) -> float:
-        return base.NIVELES[self.level][1]
+        return base.LEVELS[self.level][1]
 
     def set_target(self, idx: int, value_rad: float) -> None:
-        """Objetivo de una junta, recortado a `ctrlrange` y despues a la
-        envolvente J3(J2). Subir link1 con link2 arriba BAJA el objetivo de
-        link2: lo que se mueve es el vector entero, no solo la junta `idx`."""
+        """A joint's target, clipped to ``ctrlrange`` and then to the J3(J2)
+        envelope. Raising link1 with link2 high LOWERS link2's target: the whole
+        vector moves, not only joint ``idx``."""
         lo, hi = self.ctrl_range[idx]
         self.target[idx] = float(np.clip(value_rad, lo, hi))
         self.target[:] = self.jmap.clamp_rad(self.target)
@@ -1258,104 +1120,98 @@ class TeleopReal:
         self.set_target(idx, self.target[idx] + sign * np.deg2rad(self.step_deg))
 
     def stop(self) -> None:
-        """Frena donde esta la CONSIGNA. El brazo llega ahi ~0.4 s despues.
-        Una trayectoria en curso queda abortada: despues se maneja a mano."""
-        self._abortar_trayectoria()
+        """Stop where the SETPOINT is; the arm gets there ~0.4 s later. A running
+        trajectory is aborted."""
+        self._abort_trajectory()
         self.held.clear()
         self.target[:] = self.ctrl
 
     def home(self) -> None:
-        self._abortar_trayectoria()
+        self._abort_trajectory()
         self.held.clear()
         self.target[:] = self.q0
 
     @property
-    def tray_activa(self) -> bool:
-        return self.tray_estado in ("espera", "pase", "pausa", "cola")
+    def traj_active(self) -> bool:
+        return self.traj_state in ("wait", "pass", "pause", "tail")
 
     @property
-    def tray_terminada(self) -> bool:
-        """El plan termino entero, cola incluida: el lazo puede cerrar."""
-        return self.tray_estado == "fin"
+    def traj_done(self) -> bool:
+        """The whole plan finished, tail included: the loop may close."""
+        return self.traj_state == "done"
 
-    def _abortar_trayectoria(self) -> None:
-        if self.tray_activa:
-            print(f"\ntrayectoria ABORTADA en el pase {self.tray_pase} ({self.tray_estado})")
-            self.tray_estado = "abortada"
+    def _abort_trajectory(self) -> None:
+        if self.traj_active:
+            print(f"\ntrajectory ABORTED in pass {self.traj_pass} ({self.traj_state})")
+            self.traj_state = "aborted"
 
-    def _seguir_trayectoria(self, now: float) -> None:
-        """El objetivo sale del plan; las teclas de junta no cuentan.
+    def _follow_trajectory(self, now: float) -> None:
+        """The target comes from the plan; joint keys do not count.
 
-        La consigna sigue pasando por la rampa, la envolvente y la guarda de
-        siempre: el plan propone, no manda. Con el ritmo de `cargar_trayectoria`
-        la rampa no deberia frenarlo nunca; `tray_frenados` cuenta los ticks en
-        que lo hizo, y `tray_recortes` los puntos que cayeron fuera y se
-        recortaron. Los dos van al registro: un plan distorsionado no es el
-        plan, y dos pases distorsionados distinto no son comparables.
+        The setpoint still goes through the usual ramp, envelope and guard: the
+        plan proposes, it does not command. ``traj_holds`` counts ticks where the
+        ramp held it back, ``traj_clips`` points clipped; both go to the log,
+        because a distorted pass is not the plan.
         """
-        tr = self.tray
+        tr = self.traj
         assert tr is not None
-        if self.tray_estado == "espera" and now - self._t_estado >= ESPERA_INICIO_S:
-            self.tray_estado, self._t_estado, self.tray_pase = "pase", now, 1
-            print(f"trayectoria: pase 1 de {tr.repeticiones}")
-        elif self.tray_estado == "pausa" and now - self._t_estado >= PAUSA_PASES_S:
-            self.tray_estado, self._t_estado = "pase", now
-            self.tray_pase += 1
-            print(f"trayectoria: pase {self.tray_pase} de {tr.repeticiones}")
-        elif self.tray_estado == "cola" and now - self._t_estado >= COLA_S:
-            self.tray_estado = "fin"
-            print("trayectoria: terminada")
-        if self.tray_estado != "pase":
+        if self.traj_state == "wait" and now - self._t_state >= START_WAIT_S:
+            self.traj_state, self._t_state, self.traj_pass = "pass", now, 1
+            print(f"trajectory: pass 1 of {tr.repetitions}")
+        elif self.traj_state == "pause" and now - self._t_state >= PASS_PAUSE_S:
+            self.traj_state, self._t_state = "pass", now
+            self.traj_pass += 1
+            print(f"trajectory: pass {self.traj_pass} of {tr.repetitions}")
+        elif self.traj_state == "tail" and now - self._t_state >= TAIL_S:
+            self.traj_state = "done"
+            print("trajectory: finished")
+        if self.traj_state != "pass":
             return
-        t_plan = (now - self._t_estado) * tr.ritmo
-        q = tr.muestra(t_plan)
+        t_plan = (now - self._t_state) * tr.pace
+        q = tr.sample(t_plan)
         legal = self.jmap.clamp_rad(np.clip(q, self.ctrl_range[:, 0], self.ctrl_range[:, 1]))
         if np.max(np.abs(legal - q)) > 1e-9:
-            self.tray_recortes += 1
+            self.traj_clips += 1
         self.target[:] = legal
-        if t_plan >= tr.duracion:
-            fin = self.tray_pase >= tr.repeticiones
-            self.tray_estado, self._t_estado = ("cola" if fin else "pausa"), now
+        if t_plan >= tr.duration:
+            last = self.traj_pass >= tr.repetitions
+            self.traj_state, self._t_state = ("tail" if last else "pause"), now
 
     def fault(self, why: str) -> None:
-        """Deja de mandar consignas para siempre en esta sesion."""
+        """Stop sending setpoints for the rest of this session."""
         self.faulted = why
         self.stop()
 
-    # -- un tick ------------------------------------------------------------
+    # -- one tick -------------------------------------------------------------
 
     def jog(self, now: float) -> None:
-        """Objetivo con las teclas activas, consigna hacia el objetivo en rampa.
+        """Target from the active keys, setpoint ramped towards the target.
 
-        Con el tiempo REAL transcurrido, no con 1/60: el QTimer no es exacto y
-        las velocidades tienen que ser rad/s de verdad. Recortado a 0.1 s por si
-        la UI se traba, para que un tick largo no sea un salto."""
+        With REAL elapsed time, not 1/60 (the QTimer is not exact), capped at 0.1 s
+        so a UI stall is not a jump."""
         el = min(max(0.0, now - self._t_jog), 0.1)
         self._t_jog = now
-        if self.tray_activa:
-            self._seguir_trayectoria(now)
+        if self.traj_active:
+            self._follow_trajectory(now)
         else:
             for idx, sign in self.held.items():
                 self.set_target(idx, self.target[idx] + sign * self.jog_rad_s * el)
         step = self.slew_rad_s * el
         nxt = slew_limit(self.ctrl, self.target, step)
         self.ctrl[:] = self._inside_envelope(self.ctrl, nxt, step)
-        if self.tray_estado == "pase" and np.max(np.abs(self.ctrl - self.target)) > 1e-9:
-            self.tray_frenados += 1
+        if self.traj_state == "pass" and np.max(np.abs(self.ctrl - self.target)) > 1e-9:
+            self.traj_holds += 1
         self._ctrl_hist.append((now, self.ctrl.copy()))
 
     def _inside_envelope(self, prev: Any, nxt: Any, step: float) -> Any:
-        """`nxt` dentro de la envolvente, sin pasar el tope de `step` por junta.
+        """``nxt`` inside the envelope, without exceeding ``step`` per joint.
 
-        Hace falta aunque el objetivo ya este adentro: `slew_limit` mueve cada
-        junta por su cuenta, y el camino entre dos puntos de la envolvente
-        puede salirse (link1 llega antes y link2 todavia esta alto). Recortar
-        `nxt` lo arregla casi siempre, pero la tabla tiene pendientes locales
-        mayores que 1 (1.76 entre J2 = 56 y 59 grados), y ahi el recorte podria
-        mover link2 mas que `step` y hacer saltar `_guard`. En ese caso link1 se
-        queda donde estaba y solo se recorta link2: como `prev` ya esta adentro
-        y `nxt` esta a `step` de el, recortar hacia el intervalo de `prev` lo
-        acerca a `prev`. Ese paso siempre es posible.
+        Needed even with the target inside: ``slew_limit`` moves each joint on its
+        own, and the path between two envelope points can leave it. Clipping
+        ``nxt`` fixes it almost always, but the table has local slopes above 1
+        (1.76 between J2 = 56 and 59 degrees), where the clip could move link2 more
+        than ``step`` and trip ``_guard``. Then link1 holds and only link2 is
+        clipped, towards ``prev``'s interval; that step is always possible.
         """
         c = self.jmap.clamp_rad(nxt)
         env = self.jmap.coupled
@@ -1367,72 +1223,69 @@ class TeleopReal:
         return self.jmap.clamp_rad(held)
 
     def send_if_due(self, now: float) -> None:
-        """A lo sumo STREAM_RATE_HZ, solo si la consigna cambio, sin rafagas."""
+        """At most STREAM_RATE_HZ, only if the setpoint changed, no bursts."""
         if self.faulted is not None or now < self._next_send:
             return
         period = 1.0 / STREAM_RATE_HZ
         self._next_send += period
         if self._next_send <= now:
-            self._next_send = now + period       # un atraso se saltea, no se paga
+            self._next_send = now + period       # a delay is skipped, not repaid
         if np.array_equal(self.ctrl, self._last_sent):
             return
         q = self.ctrl.copy()
         self._guard(q, now)
-        # Lo que tarda `send` es lo que espera el tick de Qt: con `LectorBrazo`
-        # andando, un `get_angles` sin respuesta tiene el candado hasta 0.15 s
-        # (el `read` de pymycobot en Windows). Se mide en tiempo de PARED.
+        # `send`'s duration is what the Qt tick waits: with `ArmReader` running, an
+        # unanswered `get_angles` holds the lock up to 0.15 s. Measured in WALL time.
         t_a = time.perf_counter()
         with self.arm_lock:
             self.arm.send(q, speed=STREAM_SPEED)
-            # Con el candado tomado: `LectorBrazo` no pide hasta GUARDA_ENVIO_S
-            # despues de esto (un `get_angles` pegado a un envio falla y traba).
-            self.t_fin_envio = float(self.clock())
+            # Under the lock: `ArmReader` waits SEND_GUARD_S after this (a
+            # `get_angles` right after a send fails and stalls).
+            self.t_send_end = float(self.clock())
         send_ms = 1e3 * (time.perf_counter() - t_a)
         self._last_sent = q
         self._t_last_sent = now
         self.sent.append((now, q))
-        self.envios_tick.append((now, q, send_ms))
+        self.tick_sends.append((now, q, send_ms))
 
     def _guard(self, q: Any, now: float) -> None:
-        """La ultima guarda antes del puerto. Si salta, el codigo de arriba esta
-        roto: se levanta y el lazo deja de mandar."""
+        """The last guard before the port. If it trips, the code above is broken:
+        it raises and the loop stops sending."""
         lo, hi = self.ctrl_range[:, 0], self.ctrl_range[:, 1]
         if np.any(q < lo - 1e-9) or np.any(q > hi + 1e-9):
-            raise RuntimeError(f"consigna fuera de ctrlrange: {q}")
+            raise RuntimeError(f"setpoint outside ctrlrange: {q}")
         allowed = self.slew_rad_s * max(now - self._t_last_sent, 1.0 / STREAM_RATE_HZ)
         if np.max(np.abs(q - self._last_sent)) > allowed * 1.05 + 1e-9:
             raise RuntimeError(
-                f"paso de consigna {np.max(np.abs(q - self._last_sent)):.4f} rad >"
-                f" {allowed:.4f} permitido por el tope de {self.slew_rad_s} rad/s"
+                f"setpoint step {np.max(np.abs(q - self._last_sent)):.4f} rad >"
+                f" {allowed:.4f} allowed by the {self.slew_rad_s} rad/s cap"
             )
 
     def _plant_ctrl(self, t: float) -> Any:
-        """La consigna que ve la planta en `t - plant_delay_s`, INTERPOLADA.
+        """The setpoint the plant sees at ``t - plant_delay_s``, INTERPOLATED.
 
-        La historia tiene un punto por tick (60 Hz) y la planta pide uno por
-        paso (500 Hz). Sostener el ultimo punto sumaba hasta un tick de atraso:
-        medido en el ensayo, `--plant-delay` agregaba 411 ms en vez de 395. Sin
-        atraso pasaba lo contrario -- la planta veia la consigna del tick entero
-        desde el primer paso, medio tick ADELANTADA. Interpolando, los dos
-        modos ven la misma rampa y el atraso agregado es `plant_delay_s`.
+        History has one point per tick (60 Hz) and the plant asks per step
+        (500 Hz). Holding the last point added up to a tick of lag (``--plant-delay``
+        measured 411 ms instead of 395); interpolating makes the added lag exactly
+        ``plant_delay_s``.
         """
         t_seen = t - self.plant_delay_s
         hist = self._ctrl_hist
-        # Tras podar, hist[0] es el ultimo punto <= t_seen (el tiempo de la
-        # planta solo avanza) y hist[1], si existe, el primero posterior.
+        # After pruning, hist[0] is the last point <= t_seen and hist[1], if any,
+        # the first one after it.
         while len(hist) >= 2 and hist[1][0] <= t_seen:
             hist.popleft()
         ta, qa = hist[0]
         if len(hist) == 1 or not np.isfinite(ta):
-            return qa          # despues del ultimo punto, o antes del primero real
+            return qa
         tb, qb = hist[1]
         return qa + (t_seen - ta) / (tb - ta) * (qb - qa)
 
     def _advance_plant(self, now: float) -> None:
-        """Integra la planta hasta `now`. En modo `sim` la IMU la muestrea."""
+        """Integrate the plant up to ``now``. In ``sim`` mode the IMU samples it."""
         n = int((now - self.t_plant) / self.dt)
         if n > MAX_PLANT_STEPS:
-            self.t_plant += (n - MAX_PLANT_STEPS) * self.dt   # tiempo salteado, no fisica
+            self.t_plant += (n - MAX_PLANT_STEPS) * self.dt   # time skipped, not physics
             n = MAX_PLANT_STEPS
         for _ in range(max(n, 0)):
             self.data.ctrl[:3] = self._plant_ctrl(self.t_plant + self.dt)
@@ -1442,15 +1295,15 @@ class TeleopReal:
                 self.sensor.poll(self.t_plant, self.data.sensordata)
 
     def step(self, now: float) -> tuple[Any, Any]:
-        """Planta hasta `now`, drenar, restar el sesgo, filtrar. -> (planta, h(x_hat)).
+        """Plant up to ``now``, drain, subtract bias, filter. -> (plant, h(x_hat)).
 
-        Mismo orden que el demo simulado: drenar e ingerir UNA vez por tick,
-        despues `advance_to_safe`. `SensorError` (lector muerto) sube tal cual:
-        el lazo la convierte en `fault`."""
-        assert self.runner is not None, "prepare() antes del lazo"
+        Same order as the sim demo: drain and ingest ONCE per tick, then
+        ``advance_to_safe``. ``SensorError`` propagates; the loop turns it into
+        ``fault``."""
+        assert self.runner is not None, "prepare() before the loop"
         self.updates = []
         self.meas_new = []
-        self.fsr_medido = []
+        self.fsr_measured = []
         self.t = now
         self._advance_plant(now)
         batch = self.sensor.drain()
@@ -1458,79 +1311,71 @@ class TeleopReal:
         for m in batch:
             z = np.asarray(m.z, dtype=np.float64) - self.bias
             self.meas_new.append((float(m.timestamp), z))
-            if self.fila_fsr is not None:
-                self.fsr_medido.append((float(m.timestamp), float(z[-1])))
-                self.fsr_ultimo = float(z[-1])
+            if self.fsr_row is not None:
+                self.fsr_measured.append((float(m.timestamp), float(z[-1])))
+                self.fsr_last = float(z[-1])
             mc = Measurement(z=z, timestamp=m.timestamp, rows=m.rows, R=m.R, source=m.source)
-            # El valor de vuelta NO se usa: es solo la ULTIMA actualizacion
-            # que libera esta llamada. Las cuenta `envolver_update`, todas.
+            # The return value is NOT used: `wrap_update` counts every update.
             self.runner.ingest(mc)
         self.runner.advance_to_safe(now)
-        # Sello = el del PASO del filtro en que se aplico, que es el de la
-        # muestra: `_apply` avanza hasta `round(sello/dt)` antes de corregir.
-        self.actualizaciones_tick = [
-            (paso, self.runner.t0 + paso * self.dt, z, y, nis)
-            for paso, z, y, nis in self._aplicadas
+        # Stamp = the filter STEP it was applied at, which is the sample's.
+        self.tick_updates = [
+            (step, self.runner.t0 + step * self.dt, z, y, nis)
+            for step, z, y, nis in self._applied
         ]
-        self._aplicadas.clear()
-        for _, t_m, z, _, nis in self.actualizaciones_tick:
+        self._applied.clear()
+        for _, t_m, z, _, nis in self.tick_updates:
             self.nis.append(nis)
             self.applied += 1
             self.updates.append((t_m, z, nis))
         if self.geo is not None:
-            self._contacto()
+            self._contact()
 
         y_plant = np.asarray(self.data.sensordata, dtype=np.float64)[self.imu_rows_plant]
         y_est = h_dyn(self.ekf.x, np.zeros(self.model_b.nu), self.model_b, self.data_b)
         return y_plant, y_est[self.imu_rows]
 
-    def _contacto(self) -> None:
-        """El estado de contacto del tick, como `demo_teleop.Teleop._contacto`.
+    def _contact(self) -> None:
+        """The tick's contact state, as ``demo_teleop.Teleop._contact``.
 
-        `d` de la planta y del estimado salen del MISMO `ContactGeometry` que
-        usa el filtro (mapa y planta comparten `nv` y orden de juntas). Aca la
-        planta es el modelo de la CONSIGNA: su `d` dice donde la consigna puso
-        la cupula, no donde esta. Su fuerza se grafica solo en el ensayo, que
-        es lo que mide el FSR virtual; con el real seria N contra mV, y queda
-        NaN -- un hueco en la curva, no un cero que parezca "libre".
-
-        Una correccion se sella con su paso (`Contacto.paso`): el runner avanza
-        hasta el paso de la muestra ANTES de corregir, asi que `t0 + paso * dt`
-        es el instante en que ocurrio, en la misma base absoluta que `t`.
+        Here the plant is the COMMAND model: its ``d`` says where the setpoint put
+        the dome, not where it is. Its force is plotted only in the dry run; with
+        the real FSR it would be N against mV, so it stays NaN (a gap, not a zero
+        that looks "free").
         """
         assert self.geo is not None and self.runner is not None
         nv = int(self.model_b.nv)
-        x_planta = np.zeros(self.nx)
-        x_planta[:nv] = np.asarray(self.data.qpos[:nv], dtype=np.float64)
-        self.d_planta = self.geo.distance(x_planta)[0]
+        x_plant = np.zeros(self.nx)
+        x_plant[:nv] = np.asarray(self.data.qpos[:nv], dtype=np.float64)
+        self.d_plant = self.geo.distance(x_plant)[0]
         self.d_est = self.geo.distance(self.ekf.x)[0]
-        if self.fila_fsr is not None and self.imu_kind == "sim":
-            self.fuerza_planta = float(self.data.sensordata[self.fila_fsr_planta])
-        self.correcciones = []
-        self.contactos_tick = []
+        if self.fsr_row is not None and self.imu_kind == "sim":
+            self.plant_force = float(self.data.sensordata[self.fsr_row_plant])
+        self.corrections = []
+        self.tick_contacts = []
         if isinstance(self.ekf, EKFFSR):
-            for c in self.ekf.tomar_contactos():
-                # TODAS al registro, tambien las OFF sin correccion: son las
-                # que dicen que el FSR leyo y el filtro no hizo nada.
-                self.contactos_tick.append((self.runner.t0 + c.paso * self.dt, c))
-                if c.innovacion is None:
-                    continue          # OFF con el estimado afuera: no se toco nada
-                t_c = self.runner.t0 + c.paso * self.dt
-                self.correcciones.append((t_c, c.en_contacto, c.d_antes))
-                self.n_on += c.en_contacto
-                self.n_off += not c.en_contacto
-                self.t_ultima = (t_c, c.en_contacto)
+            for c in self.ekf.take_contacts():
+                # ALL go to the log, including OFF without a correction: they say
+                # the FSR was read and the filter did nothing.
+                self.tick_contacts.append((self.runner.t0 + c.step * self.dt, c))
+                if c.innovation is None:
+                    continue
+                t_c = self.runner.t0 + c.step * self.dt
+                self.corrections.append((t_c, c.in_contact, c.d_before))
+                self.n_on += c.in_contact
+                self.n_off += not c.in_contact
+                self.t_last = (t_c, c.in_contact)
 
     def tick(self, now: float) -> tuple[Any, Any]:
-        self.envios_tick = []
-        self.lecturas_tick = self.lector.drenar() if self.lector is not None else []
+        self.tick_sends = []
+        self.tick_reads = self.reader.drain() if self.reader is not None else []
         self.jog(now)
         self.send_if_due(now)
         return self.step(now)
 
     @property
     def q_true(self) -> Any:
-        """Juntas del MODELO DE LA CONSIGNA (rad). El panel lo rotula 'planta'."""
+        """Joints of the COMMAND MODEL (rad). The panel labels it 'plant'."""
         return np.asarray(self.data.qpos[:3], dtype=np.float64)
 
     @property
@@ -1538,7 +1383,7 @@ class TeleopReal:
         return np.asarray(self.ekf.x[:3], dtype=np.float64)
 
     def ghost_data(self) -> Any:
-        """x_hat en un MjData, con mj_forward, para dibujar el fantasma."""
+        """x_hat in an MjData, with mj_forward, to draw the ghost."""
         nv = self.model_b.nv
         self.data_b.qpos[:nv] = self.ekf.x[:nv]
         self.data_b.qvel[:nv] = self.ekf.x[nv : 2 * nv]
@@ -1547,18 +1392,16 @@ class TeleopReal:
         mj.mj_forward(self.model_b, self.data_b)
         return self.data_b
 
-    # -- salida ---------------------------------------------------------------
+    # -- output ---------------------------------------------------------------
 
     def save(self, out: Path) -> Path:
-        """CSV crudo de la IMU, consignas y resumen en `out`, la carpeta de la
-        sesion (creada al ARRANCAR, la misma del registro)."""
+        """Raw IMU CSV, setpoints and summary in ``out``, the session folder."""
         out.mkdir(parents=True, exist_ok=True)
         src = self.sensor.name
         if self.imu_kind == "real":
-            # `decoder.b` quedo en cero toda la sesion (el sesgo se resta
-            # aparte), asi que `to_raw` reconstruye exacto TODAS las muestras,
-            # incluidas las del reposo. Con FSR, `keys` termina en `FSR.v_mv`:
-            # el CSV lleva el voltaje crudo, sin el nivel de reposo restado.
+            # `decoder.b` stayed zero (the bias is subtracted separately), so
+            # `to_raw` reconstructs EVERY sample exactly. With the FSR, `keys` ends
+            # in `FSR.v_mv`: the raw voltage, rest level not subtracted.
             self.log.save_csv(out / "imu_raw.csv", src, t_ref=self.t0,
                               column_names=list(self.decoder.keys),
                               transform=self.decoder.to_raw)
@@ -1573,48 +1416,46 @@ class TeleopReal:
             f"arm: {self.arm.name}",
             f"imu: {self.imu_kind}  plant_delay_s: {self.plant_delay_s}"
             f"  slew_rad_s: {self.slew_rad_s}  horizon_s: {self.horizon}",
-            f"bias ({'valido' if self.cal is not None and self.cal.valid else 'SIN'}): "
+            f"bias ({'valid' if self.cal is not None and self.cal.valid else 'NONE'}): "
             f"{np.array2string(self.bias, precision=5)}",
             f"steps {self.runner.steps if self.runner else 0}  applied {self.applied}"
             f"  discarded {self.runner.discarded if self.runner else 0}"
             f"  sends {len(self.sent)}",
             f"fault: {self.faulted}",
-            f"prop: {self.prop}  fsr: {'si' if self.fila_fsr is not None else 'no'}",
+            f"prop: {self.prop}  fsr: {'yes' if self.fsr_row is not None else 'no'}",
         ]
-        if self.fila_fsr is not None:
-            lines.append(f"fsr rest level {self.fsr_reposo:.2f} {self.unidad_fsr}"
-                         f"  threshold {self.umbral_fsr:g} {self.unidad_fsr} above rest")
+        if self.fsr_row is not None:
+            lines.append(f"fsr rest level {self.fsr_rest:.2f} {self.fsr_unit}"
+                         f"  threshold {self.fsr_threshold:g} {self.fsr_unit} above rest")
         if self.geo is not None:
             lines.append(f"contact corrections ON {self.n_on}  OFF {self.n_off}")
-        if self.tray is not None:
-            lines.append(f"trajectory {self.tray.nombre}  ritmo {self.tray.ritmo:.3f}"
-                         f"  pass {self.tray_pase}/{self.tray.repeticiones}"
-                         f"  state {self.tray_estado}  clipped {self.tray_recortes}"
-                         f"  slew-limited {self.tray_frenados}")
+        if self.traj is not None:
+            lines.append(f"trajectory {self.traj.name}  pace {self.traj.pace:.3f}"
+                         f"  pass {self.traj_pass}/{self.traj.repetitions}"
+                         f"  state {self.traj_state}  clipped {self.traj_clips}"
+                         f"  slew-limited {self.traj_holds}")
         if self.nis:
             lines.append(f"NIS median {np.median(self.nis):.2f}  mean {np.mean(self.nis):.2f}"
-                         f"  (n = {len(self.nis)}, objetivo {self.imu_rows.size})")
+                         f"  (n = {len(self.nis)}, target {self.imu_rows.size})")
         (out / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         return out
 
 
-def run(teleop: TeleopReal, with_plots: bool, with_panel: bool,
-        registro: Any = None) -> None:
-    """El lazo: el de `demo_teleop.run`, sobre el reloj de pared, en la misma
-    ventana unica (`demo_teleop.abrir_ventana`).
+def run(teleop: TeleopReal, with_plots: bool, with_panel: bool, log: Any = None) -> None:
+    """The loop: ``demo_teleop.run``'s, on the wall clock, in the same single window.
 
-    `registro`: un `registro_teleop_real.RegistroReal`, que graba cada tick.
-    Cualquier excepcion del tick -- no solo las de sensor y guarda -- corta las
-    consignas y cierra el lazo por el camino normal: PyQt5 ABORTA el proceso
-    ante una excepcion que sale de un slot, y entonces no corre el `finally`
-    que guarda la sesion. Con registro, el traceback queda en `meta.json`."""
+    ``log``: a ``teleop_log_real.RealSessionLog`` recording each tick. ANY tick
+    exception stops the setpoints and closes the loop the normal way: PyQt5
+    ABORTS the process on an exception escaping a slot, and then the ``finally``
+    that saves the session does not run. With a log, the traceback goes to
+    ``meta.json``."""
     from pyqtgraph.Qt import QtCore, QtWidgets
 
     from erp.viz.ghost import draw_ghost
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
-    # Ctrl-C: Qt se traga el KeyboardInterrupt. El tick vuelve a Python 60
-    # veces por segundo, asi que el handler corre.
+    # Ctrl-C: Qt swallows KeyboardInterrupt. The tick returns to Python 60 times a
+    # second, so the handler runs.
     signal.signal(signal.SIGINT, lambda *_: app.quit())
 
     plots = None
@@ -1627,14 +1468,12 @@ def run(teleop: TeleopReal, with_plots: bool, with_panel: bool,
             nis_target=float(teleop.imu_rows.size),
             kinds=[("acc", "m/s^2", (-20.0, 20.0)), ("gyro", "rad/s", GYRO_RANGE)],
             truth_label="command model",
-            title=f"EKF ciego vs consigna ({teleop.arm.name}, imu {teleop.imu_kind})",
-            # Con mapa, la cuarta ventana: lectura del FSR sobre la distancia
-            # con signo de la cupula, consigna contra estimado. Tambien con
-            # `--sin-fsr`: ahi se ve el estimado adentro sin que nadie lo saque.
-            contact=None if teleop.geo is None else (teleop.umbral_fsr, teleop.pen_on),
-            contact_units=teleop.unidad_fsr,
-            # En N, el eje por defecto de `LivePlots` (el del demo simulado).
-            **({} if teleop.unidad_fsr == "N" else {"contact_range": FSR_RANGO_MV}),
+            title=f"blind EKF vs setpoint ({teleop.arm.name}, imu {teleop.imu_kind})",
+            # With a map, the fourth window (also with `--no-fsr`: there the
+            # estimate goes inside and nothing pulls it out).
+            contact=None if teleop.geo is None else (teleop.fsr_threshold, teleop.pen_on),
+            contact_units=teleop.fsr_unit,
+            **({} if teleop.fsr_unit == "N" else {"contact_range": FSR_RANGE_MV}),
             show=False,
         )
     panel = base.build_panel(teleop) if with_panel else None
@@ -1642,66 +1481,66 @@ def run(teleop: TeleopReal, with_plots: bool, with_panel: bool,
     cols = teleop.plot_cols
     state: dict[str, Any] = {"frame": 0}
     err0 = base._check_ghost_starts_on_the_arm(teleop)
-    print(f"fantasma sobre la planta al arrancar: {err0:.1e} m de separacion")
-    print(base.AYUDA)
+    print(f"ghost on the plant at start: {err0:.1e} m apart")
+    print(base.HELP)
     if teleop.real_arm:
-        print("  BRAZO REAL: las teclas de junta mueven SOLO mientras se mantienen;\n"
-              "  al soltar, al pasar a otra ventana o con X, frena. El brazo llega\n"
-              "  ~0.4 s despues. El freno de emergencia es el interruptor.\n")
+        print("  REAL ARM: joint keys move ONLY while held; release, switching window\n"
+              "  or X stops. The arm arrives ~0.4 s later. The emergency stop is the\n"
+              "  power switch.\n")
 
-    ventana = base.abrir_ventana(
+    window = base.open_window(
         teleop,
-        titulo=f"teleop REAL -- EKF ciego vs consigna ({teleop.arm.name}, imu {teleop.imu_kind})",
+        title=f"teleop REAL -- blind EKF vs setpoint ({teleop.arm.name}, imu {teleop.imu_kind})",
         plots=plots, panel=panel,
     )
-    vista = ventana.vista
+    view = window.view
 
-    def fantasma(scn: Any) -> None:
+    def ghost(scn: Any) -> None:
         if teleop.show_ghost:
             draw_ghost(scn, teleop.model_b, teleop.ghost_data(), append=True)
             if teleop.geo is not None:
-                base._pintar_cupula(scn, teleop)
+                base.paint_dome(scn, teleop)
 
     def tick() -> None:
-        # Despues de una falla Qt todavia puede disparar el timer antes de
-        # salir: ni un tick mas, ni una consigna mas.
-        if ventana.cerrada or teleop.faulted is not None:
+        # After a fault Qt may still fire the timer before quitting: not one more
+        # tick, not one more setpoint.
+        if window.closed or teleop.faulted is not None:
             app.quit()
             return
         try:
             _tick()
         except Exception as e:
-            # SensorError (lector muerto), RuntimeError (la guarda) o un bug:
-            # en los tres casos no sale ni una consigna mas.
+            # SensorError (dead reader), RuntimeError (the guard) or a bug: in all
+            # three cases no further setpoint leaves.
             teleop.fault(f"{type(e).__name__}: {e}")
-            print(f"\nFALLA, no se mandan mas consignas: {teleop.faulted}")
-            if registro is not None:
-                registro.error(traceback.format_exc())
+            print(f"\nFAULT, no more setpoints: {teleop.faulted}")
+            if log is not None:
+                log.error(traceback.format_exc())
             app.quit()
 
     def _tick() -> None:
-        t_ini = time.perf_counter()
+        t_start = time.perf_counter()
         now = float(teleop.clock())
         y_plant, y_est = teleop.tick(now)
-        if registro is not None:
-            registro.tick(teleop, 1e3 * (time.perf_counter() - t_ini))
-        if teleop.tray_terminada:
+        if log is not None:
+            log.tick(teleop, 1e3 * (time.perf_counter() - t_start))
+        if teleop.traj_done:
             app.quit()
             return
 
         runner = teleop.runner
-        vista.textos["abajo_izq"] = (
-            f"{base._mode_text(teleop)}\n"
-            f"IMU aplicadas {teleop.applied}  descartadas "
-            f"{runner.discarded if runner else 0}  consignas {len(teleop.sent)}"
-            + _texto_trayectoria(teleop)
+        view.texts["bottom_left"] = (
+            f"{base.mode_text(teleop)}\n"
+            f"IMU applied {teleop.applied}  discarded "
+            f"{runner.discarded if runner else 0}  setpoints {len(teleop.sent)}"
+            + _trajectory_text(teleop)
         )
-        cada = max(1, round(base.RENDER_HZ / base.PLOT_HZ))
-        if teleop.geo is not None and state["frame"] % cada == 0:
-            vista.textos["arriba_der"] = base._texto_contacto(
-                teleop, umbral=teleop.umbral_fsr, unidad=teleop.unidad_fsr
+        every = max(1, round(base.RENDER_HZ / base.PLOT_HZ))
+        if teleop.geo is not None and state["frame"] % every == 0:
+            view.texts["top_right"] = base.contact_text(
+                teleop, threshold=teleop.fsr_threshold, unit=teleop.fsr_unit
             )
-        vista.render(fantasma)
+        view.render(ghost)
         if panel is not None:
             panel.refresh()
 
@@ -1714,16 +1553,14 @@ def run(teleop: TeleopReal, with_plots: bool, with_panel: bool,
             for t_m, _, nis in teleop.updates:
                 plots.push_nis(t_m - teleop.t0, nis)
             if plots.contact is not None:
-                plots.contact.push_state(t_rel, teleop.fuerza_planta,
-                                         teleop.d_planta, teleop.d_est)
-                for t_m, f in teleop.fsr_medido:
+                plots.contact.push_state(t_rel, teleop.plant_force,
+                                         teleop.d_plant, teleop.d_est)
+                for t_m, f in teleop.fsr_measured:
                     plots.contact.push_measurement(t_m - teleop.t0, f)
-                for t_c, on, d in teleop.correcciones:
+                for t_c, on, d in teleop.corrections:
                     plots.contact.push_correction(t_c - teleop.t0, on, d)
-        # El contador corre con o sin graficos: tambien marca el ritmo del
-        # texto de contacto sobre la escena.
         state["frame"] += 1
-        if plots is not None and state["frame"] % cada == 0:
+        if plots is not None and state["frame"] % every == 0:
             plots.redraw()
 
     timer = QtCore.QTimer()
@@ -1733,53 +1570,52 @@ def run(teleop: TeleopReal, with_plots: bool, with_panel: bool,
         app.exec() if hasattr(app, "exec") else app.exec_()
     finally:
         timer.stop()
-        # Cerrar la ventana tambien es frenar: nada mas sale al puerto.
+        # Closing the window is also stopping: nothing more goes to the port.
         if teleop.faulted is None:
-            teleop.fault("fin de la sesion")
-        # Los graficos y el panel estan ADENTRO de la ventana: cerrarla los cierra.
-        if not ventana.cerrada:
-            ventana.close()
+            teleop.fault("end of session")
+        if not window.closed:
+            window.close()
 
 
-def _texto_trayectoria(teleop: TeleopReal) -> str:
-    """Una linea con el estado del plan de banco, o nada sin plan."""
-    tr = teleop.tray
+def _trajectory_text(teleop: TeleopReal) -> str:
+    """One line with the bench plan's state, or nothing without a plan."""
+    tr = teleop.traj
     if tr is None:
         return ""
-    return (f"\ntrayectoria {Path(tr.nombre).name}: {teleop.tray_estado}, pase"
-            f" {teleop.tray_pase}/{tr.repeticiones}, ritmo {tr.ritmo:.2f}  (X aborta)")
+    return (f"\ntrajectory {Path(tr.name).name}: {teleop.traj_state}, pass"
+            f" {teleop.traj_pass}/{tr.repetitions}, pace {tr.pace:.2f}  (X aborts)")
 
 
 CHECKLIST = """
-  BRAZO REAL. Antes de seguir:
-    - la calibracion de ceros esta hecha (los ceros del robot y del modelo coinciden);
-    - no hay nada ni nadie en el alcance del brazo;
-    - una mano en el interruptor de alimentacion: es el freno de emergencia;
-    - el brazo va a hacer HOMING a [0, 0, 0] a velocidad 30, desde donde este.
+  REAL ARM. Before continuing:
+    - zero calibration is done (robot and model zeros agree);
+    - nothing and nobody is within the arm's reach;
+    - one hand on the power switch: it is the emergency stop;
+    - the arm will HOME to [0, 0, 0] at speed 30, from wherever it is.
 """
 CHECKLIST_FSR = """\
-    - el adaptador del FSR esta montado. NI ctrlrange NI la envolvente saben del
-      piso ni de las escaleras: la cupula puede bajar por debajo de la mesa.
-      Para tocar, acercarse a finura baja (teclas 3-5) o en modo paso (M).
+    - the FSR adapter is mounted. NEITHER ctrlrange NOR the envelope know about the
+      floor or the stairs: the dome can go below the table. To touch, approach
+      at a fine level (keys 3-5) or in step mode (M).
 """
 
 
-def constantes() -> dict[str, Any]:
-    """Las constantes de este modulo que definen la sesion, para `meta.json`."""
+def constants() -> dict[str, Any]:
+    """This module's constants that define the session, for ``meta.json``."""
     return {
         "SIG_ALPHA": SIG_ALPHA, "SIG_ACT_BLIND": SIG_ACT_BLIND, "SIG_CM": SIG_CM,
-        "HUBER_K": HUBER_K, "ACC_MODELO": ACC_MODELO,
+        "HUBER_K": HUBER_K, "ACC_MODEL": ACC_MODEL,
         "P0_DIAG": [float(v) for v in P0_DIAG], "REST_GYRO_MAX": REST_GYRO_MAX,
         "STREAM_RATE_HZ": STREAM_RATE_HZ, "STREAM_SPEED": STREAM_SPEED,
         "HOMING_SPEED": HOMING_SPEED, "SETTLE_S": SETTLE_S, "REST_WINDOW_S": REST_WINDOW_S,
         "REST_TIMEOUT_S": REST_TIMEOUT_S,
         "SLEW_RAD_S": SLEW_RAD_S, "SIM_IMU_LATENCY_S": SIM_IMU_LATENCY_S,
-        "PEN_ON_M": base.PEN_ON_M, "FSR_UMBRAL_N": base.FSR_UMBRAL_N,
+        "PEN_ON_M": base.PEN_ON_M, "FSR_THRESHOLD_N": base.FSR_THRESHOLD_N,
         "SIG_FSR_N": base.SIG_FSR_N, "SIG_FSR_MV": SIG_FSR_MV,
-        "LIMITES_FILTRO": base.LIMITES_FILTRO, "RENDER_HZ": base.RENDER_HZ,
-        "RITMO_MARGEN": RITMO_MARGEN, "ESPERA_INICIO_S": ESPERA_INICIO_S,
-        "PAUSA_PASES_S": PAUSA_PASES_S, "COLA_S": COLA_S,
-        "BARRIDO_AMP_DEG": list(BARRIDO_AMP_DEG), "BARRIDO_PERIODO_S": BARRIDO_PERIODO_S,
+        "FILTER_LIMITS": base.FILTER_LIMITS, "RENDER_HZ": base.RENDER_HZ,
+        "PACE_MARGIN": PACE_MARGIN, "START_WAIT_S": START_WAIT_S,
+        "PASS_PAUSE_S": PASS_PAUSE_S, "TAIL_S": TAIL_S,
+        "SWEEP_AMP_DEG": list(SWEEP_AMP_DEG), "SWEEP_PERIOD_S": SWEEP_PERIOD_S,
     }
 
 
@@ -1787,87 +1623,85 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0] if __doc__ else None)
     ap.add_argument("--arm", choices=("dry", "real"), default="dry",
-                    help="dry = DryRunArm con el atraso medido (defecto); real = pymycobot")
-    ap.add_argument("--arm-port", default=None, help="p.ej. COM6; obligatorio con --arm real")
+                    help="dry = DryRunArm with the measured lag (default); real = pymycobot")
+    ap.add_argument("--arm-port", default=None, help="e.g. COM6; required with --arm real")
     ap.add_argument("--imu", choices=("sim", "real"), default="sim",
-                    help="sim = LiveSimSensor sobre la planta (defecto); real = Teensy")
-    ap.add_argument("--imu-port", default=cfg.imu.port, help=f"defecto {cfg.imu.port}")
+                    help="sim = LiveSimSensor on the plant (default); real = Teensy")
+    ap.add_argument("--imu-port", default=cfg.imu.port, help=f"default {cfg.imu.port}")
     ap.add_argument("--plant-delay", action="store_true",
-                    help=f"la planta ve la consigna atrasada {cfg.imu.arm_lag_s} s (arm_lag_s)")
+                    help=f"the plant sees the setpoint {cfg.imu.arm_lag_s} s late (arm_lag_s)")
     ap.add_argument("--slew", type=float, default=SLEW_RAD_S,
-                    help=f"tope de la consigna en rad/s (defecto {SLEW_RAD_S};"
-                         f" maximo {SLEW_MAX_REAL} con el brazo real)")
+                    help=f"setpoint cap in rad/s (default {SLEW_RAD_S};"
+                         f" max {SLEW_MAX_REAL} with the real arm)")
     ap.add_argument("--prop", choices=PROPS, default="none",
-                    help="fsr = el adaptador del FSR y el piso como mapa; fsr_escaleras ="
-                         " lo mismo con las escaleras reales medidas. El FSR entra al"
-                         " filtro (EKFFSR) como ON/OFF")
-    ap.add_argument("--sin-fsr", action="store_true",
-                    help="con --prop fsr/fsr_escaleras: el filtro tiene el mapa pero NO"
-                         " recibe el FSR. La falsificacion: el estimado entra al solido y"
-                         " nadie lo saca")
-    ap.add_argument("--fsr-umbral-mv", type=float, default=FSR_UMBRAL_MV,
-                    help=f"con --imu real: umbral ON del FSR en mV sobre el reposo"
-                         f" (defecto {FSR_UMBRAL_MV:g}, NO medido en el brazo). En el"
-                         f" ensayo el umbral es {base.FSR_UMBRAL_N:g} N")
-    ap.add_argument("--no-plots", action="store_true", help="sin los graficos en vivo")
-    ap.add_argument("--no-panel", action="store_true", help="sin el panel de control")
-    ap.add_argument("--no-save", action="store_true", help="no guardar la sesion")
-    ap.add_argument("--guardar", action="store_true",
-                    help="guardar tambien un ensayo sin hardware (--arm dry --imu sim)")
-    ap.add_argument("--trayectoria", default=None,
-                    help="plan de banco: 'barrido' (T0, sin contacto) o un CSV t,j1..j4 en"
-                         " grados API, p.ej. data/processed/plan_escaleras.csv. Las teclas"
-                         " de junta no mueven; X o home lo abortan")
-    ap.add_argument("--repeticiones", type=int, default=1,
-                    help="pases del plan, volviendo a home entre pases (defecto 1)")
-    ap.add_argument("--lectura-hz", type=float, default=LECTURA_HZ,
-                    help=f"get_angles en un hilo, redondeado a 25/n Hz (defecto {LECTURA_HZ:g})")
-    ap.add_argument("--sin-lectura", action="store_true",
-                    help="no leer el brazo durante el lazo (la sesion no se puede evaluar)")
-    ap.add_argument("--leer-is-moving", action="store_true",
-                    help="pedir tambien is_moving cada 1 s. Apagado por defecto: un pedido"
-                         " que falla traba el lazo ~0.2 s (registro_teleop_real.py)")
+                    help="fsr = the FSR adapter with the floor as a map; fsr_stairs = the"
+                         " same with the measured real stairs. The FSR enters the filter"
+                         " (EKFFSR) as ON/OFF")
+    ap.add_argument("--no-fsr", action="store_true",
+                    help="with --prop fsr/fsr_stairs: the filter has the map but does NOT"
+                         " get the FSR. The falsification: the estimate enters the solid"
+                         " and nothing pulls it out")
+    ap.add_argument("--fsr-threshold-mv", type=float, default=FSR_THRESHOLD_MV,
+                    help=f"with --imu real: FSR ON threshold in mV above rest"
+                         f" (default {FSR_THRESHOLD_MV:g}, NOT measured on the arm). In the"
+                         f" dry run the threshold is {base.FSR_THRESHOLD_N:g} N")
+    ap.add_argument("--no-plots", action="store_true", help="without the live plots")
+    ap.add_argument("--no-panel", action="store_true", help="without the control panel")
+    ap.add_argument("--no-save", action="store_true", help="do not save the session")
+    ap.add_argument("--save", action="store_true",
+                    help="also save a dry run with no hardware (--arm dry --imu sim)")
+    ap.add_argument("--trajectory", default=None,
+                    help="bench plan: 'sweep' (T0, no contact) or a CSV t,j1..j4 in API"
+                         " degrees, e.g. data/processed/stair_plan.csv. Joint keys do not"
+                         " move; X or home abort it")
+    ap.add_argument("--repetitions", type=int, default=1,
+                    help="passes of the plan, back to home between passes (default 1)")
+    ap.add_argument("--read-hz", type=float, default=READ_HZ,
+                    help=f"get_angles in a thread, rounded to 25/n Hz (default {READ_HZ:g})")
+    ap.add_argument("--no-readback", action="store_true",
+                    help="do not read the arm during the loop (the session cannot be scored)")
+    ap.add_argument("--read-is-moving", action="store_true",
+                    help="also request is_moving every 1 s. Off by default: a failing"
+                         " request stalls the loop ~0.2 s (teleop_log_real.py)")
     args = ap.parse_args(argv)
 
-    con_fsr = args.prop in base.FSR_PROPS
-    if args.sin_fsr and not con_fsr:
-        ap.error(f"--sin-fsr solo tiene sentido con --prop {' / '.join(base.FSR_PROPS)}")
-    if args.fsr_umbral_mv <= 0.0:
-        ap.error("--fsr-umbral-mv tiene que ser > 0")
+    with_fsr = args.prop in base.FSR_PROPS
+    if args.no_fsr and not with_fsr:
+        ap.error(f"--no-fsr only makes sense with --prop {' / '.join(base.FSR_PROPS)}")
+    if args.fsr_threshold_mv <= 0.0:
+        ap.error("--fsr-threshold-mv must be > 0")
     real_arm = args.arm == "real"
     if real_arm and not args.arm_port:
-        ap.error("--arm real necesita --arm-port (p.ej. COM6)")
-    if con_fsr:
-        print(f"prop: {args.prop} ({base.PROP_MODELS[args.prop].name}). Es el MAPA del"
-              " filtro; su dinamica sigue sin contacto.")
-        fuente = "el <touch> de la planta" if args.imu == "sim" else FSR_KEY
-        umbral = (f"{base.FSR_UMBRAL_N:g} N" if args.imu == "sim"
-                  else f"{args.fsr_umbral_mv:g} mV")
-        print("FSR: " + ("NO se le da al filtro (--sin-fsr)." if args.sin_fsr else
-                         f"entra al EKFFSR como ON/OFF ({fuente}), umbral {umbral}"
-                         " sobre el reposo."))
-    jmap = jmap_with_envelope(real_arm)     # con el brazo real, antes de pedir 'si'
-    tray = None
-    if args.trayectoria is not None:
-        # Antes de pedir 'si', como la envolvente: un plan que no pasa no
-        # tiene que llegar a abrir el puerto.
-        tray = cargar_trayectoria(args.trayectoria, jmap, args.slew, args.repeticiones)
-        d_min = revisar_trayectoria(tray, args.prop)
-        print(f"trayectoria {tray.nombre}: {len(tray.t)} puntos, {tray.duracion:.1f} s de"
-              f" plan, ritmo {tray.ritmo:.3f} ({tray.duracion / tray.ritmo:.1f} s por pase),"
-              f" {tray.repeticiones} pase(s)"
+        ap.error("--arm real needs --arm-port (e.g. COM6)")
+    if with_fsr:
+        print(f"prop: {args.prop} ({base.PROP_MODELS[args.prop].name}). It is the filter's"
+              " MAP; its dynamics stay contact-free.")
+        source = "the plant's <touch>" if args.imu == "sim" else FSR_KEY
+        thr = (f"{base.FSR_THRESHOLD_N:g} N" if args.imu == "sim"
+               else f"{args.fsr_threshold_mv:g} mV")
+        print("FSR: " + ("NOT given to the filter (--no-fsr)." if args.no_fsr else
+                         f"enters EKFFSR as ON/OFF ({source}), threshold {thr} above rest."))
+    jmap = jmap_with_envelope(real_arm)     # with the real arm, before asking 'yes'
+    traj = None
+    if args.trajectory is not None:
+        # Before asking 'yes': a plan that fails must not open the port.
+        traj = load_trajectory(args.trajectory, jmap, args.slew, args.repetitions)
+        d_min = check_trajectory(traj, args.prop)
+        print(f"trajectory {traj.name}: {len(traj.t)} points, {traj.duration:.1f} s of"
+              f" plan, pace {traj.pace:.3f} ({traj.duration / traj.pace:.1f} s per pass),"
+              f" {traj.repetitions} pass(es)"
               + ("" if np.isnan(d_min) else
-                 f"; distancia minima cupula-solido en el MODELO {d_min * 1e3:.1f} mm"))
-    elif args.repeticiones != 1:
-        ap.error("--repeticiones solo tiene sentido con --trayectoria")
+                 f"; minimum dome-solid distance in the MODEL {d_min * 1e3:.1f} mm"))
+    elif args.repetitions != 1:
+        ap.error("--repetitions only makes sense with --trajectory")
     hardware = real_arm or args.imu == "real"
-    guardar = (hardware or args.guardar) and not args.no_save
-    carpeta = (repo_root() / "data" / "sessions" / datetime.now().strftime("%Y%m%d-%H%M%S")
-               if guardar else None)
+    save = (hardware or args.save) and not args.no_save
+    folder = (repo_root() / "data" / "sessions" / datetime.now().strftime("%Y%m%d-%H%M%S")
+              if save else None)
     if real_arm:
-        print(CHECKLIST + (CHECKLIST_FSR if con_fsr else ""))
-        if input("  Escribi 'si' para seguir: ").strip().lower() != "si":
-            print("cancelado, nada se movio")
+        print(CHECKLIST + (CHECKLIST_FSR if with_fsr else ""))
+        if input("  Type 'yes' to continue: ").strip().lower() != "yes":
+            print("cancelled, nothing moved")
             return 1
         arm: ArmInterface = MyPalletizerArm(args.arm_port, jmap, speed=STREAM_SPEED,
                                             blocking_send=False)
@@ -1878,80 +1712,77 @@ def main(argv: list[str] | None = None) -> int:
         teleop = TeleopReal(
             arm=arm, real_arm=real_arm, imu=args.imu, imu_port=args.imu_port,
             plant_delay_s=cfg.imu.arm_lag_s if args.plant_delay else 0.0,
-            slew_rad_s=args.slew, prop=args.prop, fsr=con_fsr and not args.sin_fsr,
-            fsr_umbral_mv=args.fsr_umbral_mv, trayectoria=tray,
+            slew_rad_s=args.slew, prop=args.prop, fsr=with_fsr and not args.no_fsr,
+            fsr_threshold_mv=args.fsr_threshold_mv, trajectory=traj,
         )
-        registro = None
+        log = None
         try:
             teleop.prepare()
-            print(f"sesgo de reposo valido ({teleop.cal.note}); t0 fijado, arranca el lazo")
-            # El lector se crea ANTES del registro (que guarda su tasa) pero
-            # arranca DESPUES: `RegistroReal` pide la version del firmware por
-            # el mismo puerto, y el homing ya leyo sin el.
-            if not args.sin_lectura:
-                from registro_teleop_real import LectorBrazo
+            print(f"valid rest bias ({teleop.cal.note}); t0 set, starting the loop")
+            # The reader is built BEFORE the log (which records its rate) but
+            # started AFTER: `RealSessionLog` asks the firmware version on the
+            # same port.
+            if not args.no_readback:
+                from teleop_log_real import ArmReader
 
-                teleop.lector = LectorBrazo(arm, teleop.arm_lock, hz=args.lectura_hz,
-                                            periodo_envio=1.0 / STREAM_RATE_HZ,
-                                            t0=teleop.t0, reloj=teleop.clock,
-                                            lentos=("is_moving",) if args.leer_is_moving
-                                            else (),
-                                            ultimo_envio=lambda: teleop.t_fin_envio)
-            if carpeta is not None:
-                from registro_teleop_real import RegistroReal
+                teleop.reader = ArmReader(arm, teleop.arm_lock, hz=args.read_hz,
+                                          send_period=1.0 / STREAM_RATE_HZ,
+                                          t0=teleop.t0, clock=teleop.clock,
+                                          slow=("is_moving",) if args.read_is_moving else (),
+                                          last_send=lambda: teleop.t_send_end)
+            if folder is not None:
+                from teleop_log_real import RealSessionLog
 
-                registro = RegistroReal(carpeta, teleop, args=vars(args), argv=sys.argv,
-                                        constantes=constantes(), raiz=repo_root())
-                print(f"grabando la sesion en {carpeta}")
-            if teleop.lector is not None:
-                teleop.lector.start()
-                print(f"leyendo el brazo a {teleop.lector.hz:.2f} Hz"
-                      f" (lentos: {', '.join(teleop.lector.lentos) or 'ninguno'})")
-            run(teleop, with_plots=not args.no_plots, with_panel=not args.no_panel,
-                registro=registro)
+                log = RealSessionLog(folder, teleop, args=vars(args), argv=sys.argv,
+                                     constants=constants(), root=repo_root())
+                print(f"recording the session in {folder}")
+            if teleop.reader is not None:
+                teleop.reader.start()
+                print(f"reading the arm at {teleop.reader.hz:.2f} Hz"
+                      f" (slow: {', '.join(teleop.reader.slow) or 'none'})")
+            run(teleop, with_plots=not args.no_plots, with_panel=not args.no_panel, log=log)
         finally:
-            # Primero el lector: tiene que soltar el candado antes de que el
-            # `with arm` cierre el puerto.
-            if teleop.lector is not None:
-                teleop.lector.parar()
+            # The reader first: it must release the lock before `with arm` closes
+            # the port.
+            if teleop.reader is not None:
+                teleop.reader.stop()
             if teleop.faulted is None:
-                teleop.fault("salida")
+                teleop.fault("exit")
             if teleop.imu_kind == "real":
                 teleop.sensor.stop()
-            if carpeta is not None and teleop.runner is not None:
-                where = teleop.save(carpeta)
-                if registro is not None:
-                    registro.cerrar(teleop, teleop.faulted)
-                print(f"sesion guardada en {where}")
+            if folder is not None and teleop.runner is not None:
+                where = teleop.save(folder)
+                if log is not None:
+                    log.close(teleop, teleop.faulted)
+                print(f"session saved in {where}")
 
     runner = teleop.runner
-    print(f"\n=== teleop real (arm = {args.arm}, imu = {args.imu},"
+    print(f"\n=== real teleop (arm = {args.arm}, imu = {args.imu},"
           f" plant_delay = {teleop.plant_delay_s} s, prop = {args.prop}"
-          f"{', sin FSR' if args.sin_fsr else ''}) ===")
-    print(f"{runner.steps if runner else 0} predicts, {teleop.applied} actualizaciones,"
-          f" {runner.discarded if runner else 0} descartadas, {len(teleop.sent)} consignas."
-          f" Motivo de fin: {teleop.faulted}")
-    if con_fsr:
-        print(f"contacto: {teleop.n_on} correcciones ON, {teleop.n_off} OFF")
-    if teleop.lector is not None:
-        lr = teleop.lector.resumen()
-        print(f"lecturas del brazo: {lr['ok']} buenas, {lr['fallas']} fallas,"
-              f" {lr['excepciones']} excepciones")
-    if tray is not None:
-        print(f"trayectoria: {teleop.tray_estado}, pase {teleop.tray_pase}/{tray.repeticiones},"
-              f" {teleop.tray_recortes} ticks recortados, {teleop.tray_frenados} frenados"
-              " por la rampa")
+          f"{', no FSR' if args.no_fsr else ''}) ===")
+    print(f"{runner.steps if runner else 0} predicts, {teleop.applied} updates,"
+          f" {runner.discarded if runner else 0} discarded, {len(teleop.sent)} setpoints."
+          f" End reason: {teleop.faulted}")
+    if with_fsr:
+        print(f"contact: {teleop.n_on} ON corrections, {teleop.n_off} OFF")
+    if teleop.reader is not None:
+        rs = teleop.reader.summary()
+        print(f"arm readings: {rs['ok']} good, {rs['failures']} failures,"
+              f" {rs['exceptions']} exceptions")
+    if traj is not None:
+        print(f"trajectory: {teleop.traj_state}, pass {teleop.traj_pass}/{traj.repetitions},"
+              f" {teleop.traj_clips} ticks clipped, {teleop.traj_holds} held back"
+              " by the ramp")
     if teleop.nis:
         rep = consistency_report(np.asarray(teleop.nis), nz=int(teleop.imu_rows.size),
                                  warmup_fraction=0.5)
         print(rep.summary())
     print(
-        "\nQue significa: la PLANTA es un modelo de la CONSIGNA, no la verdad -- en\n"
-        "hardware no hay verdad. Sin --plant-delay el fantasma va ~0.4 s atras de\n"
-        "ella en movimiento por el atraso de transporte del brazo, no por el filtro.\n"
-        "Sobre datos reales fuera de linea este filtro dio NIS mediana 29 contra el\n"
-        "objetivo 12; en vivo, con sellos de llegada, esperalo peor. `descartadas`\n"
-        "distinto de 0 es lo primero que hay que mirar."
+        "\nWhat it means: the PLANT is a model of the SETPOINT, not truth -- on\n"
+        "hardware there is none. Without --plant-delay the ghost runs ~0.4 s behind\n"
+        "it while moving, from the arm's transport lag, not the filter. Offline on\n"
+        "real data this filter gave median NIS 29 against a target of 12. A nonzero\n"
+        "`discarded` is the first thing to look at."
     )
     return 0
 

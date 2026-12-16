@@ -42,7 +42,7 @@ class MyPalletizerArm(ArmInterface):
     setpoint anyway the bytes sit in the input buffer, and the next
     ``get_angles()`` reads that stale frame, fails pymycobot's genre check and
     returns ``-1`` (after waiting up to 0.15 s on Windows, ``common.read``).
-    ``scripts/registro_teleop_real.py`` counts those failures on the arm.
+    ``scripts/teleop_log_real.py`` counts those failures on the arm.
 
     **Correction, 2026-12-14, read in pymycobot 4.0.7:** this docstring used to
     say that ``send_angles`` passes ``has_reply=True`` and BLOCKS. That is true
@@ -106,7 +106,7 @@ class MyPalletizerArm(ArmInterface):
             raise ValueError(
                 "the J3(J2) envelope is not ready to gate the real arm: "
                 f"{jmap.coupled.not_ready_reason} ({jmap.coupled.source or 'envelope'}). "
-                "Repeat the recordings (docs/j2j3_envelope_handoff.md) and re-export it."
+                "Repeat the recordings (notebooks/Palletizer.ipynb) and re-export it."
             )
         if transport is None:
             if port is None:

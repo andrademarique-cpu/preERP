@@ -5,228 +5,133 @@ description: Build and run the interactive estimator demo for this repo — a li
 
 # /goal — the interactive estimator demo
 
-One window you drive the arm in, and a set of live strips that show whether the
-filter is keeping up.
+One window you drive the arm in, and live strips that show whether the filter is
+keeping up.
 
-The thesis, and the reason this is worth building at all: **the EKF is blind to
-the control by construction.** It never sees your keypress. It estimates the
-servo activations from two noisy IMUs alone. So when you jog a joint and the
-ghost lags, then catches up, you are watching the filter *infer* a command it
-was never given — which is the one claim this project makes that a plot of a
-sine sweep cannot show.
-
-## What "done" looks like
-
-Four things, in one process:
-
-1. **A MuJoCo scene of the plant, driven from the keyboard** — all three
-   commandable joints, jogged live.
-2. **The EKF's estimate of the arm, drawn in the same scene as a translucent
-   ghost.** Truth solid, estimate ghosted, error visible as separation.
-3. **Live strips of the noisy IMU measurements** against what the plant actually
-   read.
-4. **Live strips of estimated state vs true state**, with the update instants
-   marked, because there are ~25 predicts between them and that ratio is the
-   current accuracy limit.
-
-Plus the two things this repo requires of anything that claims to be evidence: a
-**toggle that makes it visibly fail**, and a printed sentence saying what the
-demo does *not* show.
+The thesis: **the EKF is blind to the control by construction.** It never sees
+your keypress; it estimates the servo activations from two noisy IMUs alone. When
+you jog a joint and the ghost lags, then catches up, you are watching the filter
+*infer* a command it was never given — the one claim a plot of a sine sweep
+cannot show.
 
 ## Arguments
 
 | Invocation | Does |
 |---|---|
-| `/goal` | Build whatever is missing, then run it |
-| `/goal live` | Just run it — no rebuild |
-| `/goal degrade <mode>` | Run the falsification (`swap`, `overconfident`) |
-| `/goal check` | The five verification commands, nothing else |
+| `/goal` | Run the simulated demo (`scripts/demo_teleop.py`) |
+| `/goal degrade <mode>` | Run the falsification (`swap`, `overconfident`, `zeros`) |
+| `/goal real` | The hardware sibling, `scripts/demo_teleop_real.py` — **ask first** (§ 6) |
+| `/goal check` | The verification commands of § 4, nothing else |
 
 ## 1. Orient
 
 Read before touching anything:
 
-1. `references/teleop.md` — the architecture, the verified API mechanics, and
-   the traps. **Everything in it was checked against this machine**, including
-   two that look like nothing and cost an afternoon each.
+1. `references/teleop.md` — the verified MuJoCo / Qt / pyqtgraph mechanics and
+   the traps. Everything in it was checked on this machine.
 2. `references/invariants.md` — what a change here must not break.
-3. `scripts/demo_three_way.py` — the closest precedent, P8's acceptance
-   artifact. The new work is its interactive sibling and shares its framing,
-   its constants and its honesty about what a simulated sensor proves.
-4. `CLAUDE.md` — conventions, and "Current repo state".
+3. `docs/demo_teleop.md` — the pipeline end to end, and the real-arm findings.
+4. `CLAUDE.md` — conventions and the current state.
 
-**Confirm the tree is green before you start** (§ 5). You cannot tell what you
-broke from a baseline that was already broken, and a red golden check usually
-means the data moved rather than the code.
+**Confirm the tree is green before you start** (§ 4). A red golden check usually
+means the data moved, not the code.
 
-## 2. The architecture — decided, do not re-litigate
-
-These were settled with the user and by testing the APIs on this machine. If one
-turns out to be wrong, say so and why; do not quietly pick a different one.
+## 2. What exists
 
 ```
    keyboard ──► ctrl setpoints ──► PLANT model (un-edited)  ──► truth
                                         │                        │
-                                        │  live sampling         │  solid
-                                        ▼  @20 Hz + N(0,R)       │  render
-                                   LiveSimSensor ──► Measurement │
-                                        │                        │
-                                        ▼                        ▼
+                                        ▼  live sampling         │  solid
+                                   LiveSimSensor ──► Measurement │  render
+                                        │  @20 Hz + N(0,R)       ▼
                                    FilterRunner ──► blind EKF ──► GHOST render
                                    (advance_to_safe)  (never sees ctrl)
 ```
 
-- **Changed 2026-12-09, with the user: the passive viewer is gone.** Both teleop
-  demos now open ONE Qt window (`scripts/ventana_teleop.py`): the scene is
-  rendered off-screen with `mujoco.Renderer` into a Qt widget, and the
-  `LivePlots` strips (`show=False`) and the panel are docked beside it. Why:
-  the passive viewer is a GLFW window Qt cannot hold, so "one window" was really
-  five. Two of the bullets below are therefore historical: the ghost now goes
-  into the renderer's scene with `draw_ghost(..., append=True)` instead of
-  `user_scn`, and the keyboard is Qt's, which reports key release, so joints
-  move while held everywhere. Qt still owns the loop, which is unchanged.
+| Piece | Where |
+|---|---|
+| Live virtual IMU | `erp/sensors/live.py` (`LiveSimSensor`, in the `Sensor` contract suite) |
+| Live strips | `erp/viz/live.py` (`LivePlots`, `[live]` extra) and `erp/viz/strips.py` |
+| Ghost geoms | `erp/viz/ghost.py` (`draw_ghost`, render-only mujoco caller) |
+| The window | `scripts/teleop_window.py` |
+| Session logging | `scripts/teleop_log.py`, `scripts/teleop_log_real.py` |
+| Sim demo | `scripts/demo_teleop.py` |
+| Real-arm demo | `scripts/demo_teleop_real.py` |
+
+Settled decisions — if one turns out wrong, say so and why; do not quietly
+change it:
+
+- **One Qt window.** The scene renders off-screen with `mujoco.Renderer` into a
+  Qt widget; the `LivePlots` strips (`show=False`) and the control panel dock
+  beside it. The passive viewer is gone: it is a GLFW window Qt cannot hold. The
+  ghost goes into the renderer's scene with `draw_ghost(..., append=True)`.
   Measured: 1.36 ms/frame at 1280x720 with the ghost, 62 Hz tick, 0 discarded.
-- **One window, ghost overlay.** The estimate is drawn into `viewer.user_scn` as
-  translucent geoms. Not two windows: MuJoCo supports one passive viewer per
-  process, and a second process needs state IPC that drifts.
-- **Qt owns the main loop.** `launch_passive` does not block — it returns a
-  handle whose `.sync()` you call yourself. A `QTimer` at ~60 Hz steps physics,
-  syncs the viewer and updates the curves. Two GUI event loops in one thread is
-  the failure this avoids.
-- **The keyboard jogs `ctrl`, never `qpos`.** Writing `qpos` directly breaks the
-  tendon equality, and the state that produces reads **345 m/s²** on
-  `link2_acc_x` against ~9.8 — you would be demoing a broken model.
-- **The entry point is a script**, `scripts/demo_teleop.py`, beside
-  `demo_three_way.py`, with `argparse` and `__main__`. **Spanish**, like its one
-  sibling in `scripts/`.
-- **pyqtgraph, not matplotlib.** Already installed here (0.14.0, with PyQt5).
-  matplotlib cannot hold 30 Hz on a growing strip; `pyproject.toml` still
-  carries the comment about pyqtgraph having been a dependency before.
+- **Qt owns the main loop.** A `QTimer` at ~60 Hz steps physics, ingests
+  measurements and redraws.
+- **The keyboard jogs `ctrl`, never `qpos`.** Writing `qpos` breaks the tendon
+  equality; the resulting state reads 345 m/s² on `link2_acc_x` against ~9.8.
+- **Keys move while held** (Qt reports release): `Q/A` rot, `E/D` link1, `U/J`
+  link2, `1..5` speed level, `M` step mode, `P` ghost, `O` home, `X` stop.
+- **pyqtgraph, not matplotlib.** matplotlib cannot hold 30 Hz on a growing strip.
+- **Sessions are recorded** by default (`--no-save` to skip) under
+  `data/sessions/`, in log format 2. `--replay DIR --headless` re-runs a sim
+  session and must print `REPRODUCED EXACTLY`; `scripts/analyze_real_session.py`
+  does the same for a real one ("replayed bit for bit").
+- **Props are wrapper models** (`--prop box|stair|stairs|fsr|fsr_stairs`). The
+  plant compiles from the wrapper, the blind model always from the bare arm XML,
+  so a prop is unmodelled dynamics and a bump spikes the NIS. With `fsr*` the
+  filter is an `EKFFSR`; `--no-fsr` is its falsification.
 
-## 3. What has to be built
+## 3. Make it able to fail
 
-Nothing below exists yet. Check before writing — some of it may have landed
-since this was written.
-
-| Piece | Where | Language | Why there |
-|---|---|---|---|
-| Live virtual IMU | `erp/sensors/live.py` | English | Hardware-shaped input enters through `Sensor`, always |
-| Live strip widgets | `erp/viz/live.py` | English | Beside `figures.py`; pyqtgraph is a second backend, not a replacement |
-| Ghost scene geoms | `erp/viz/ghost.py` | English | See the boundary note below |
-| The loop + keymap | `scripts/demo_teleop.py` | **Spanish** | Matches `scripts/`' only sibling |
-
-**`SimSensor` cannot do this job, and that is the largest single piece of work.**
-It is a `ReplaySensor` over a *precomputed* array whose noise is drawn once up
-front. Teleoperation has no precomputed array — the truth is generated as you
-press keys. You need a new `Sensor` subclass that samples a live `MjData` at
-~20 Hz, adds `N(0, R)` noise and applies latency. Per this repo's test
-convention it goes into `FACTORIES` in `test_sensor_contract.py` and is covered
-by the one parametrised contract suite, not by bespoke tests.
-
-**The mujoco-boundary note, which needs a decision recorded.** `CLAUDE.md` lists
-*exactly three* modules that may touch the mujoco API and `erp/viz/ghost.py`
-would be a fourth. The rule's stated purpose is that no `Any` leaks into the
-estimator under strict mypy, and render-only code cannot do that — but the list
-is explicit, so **update it in `CLAUDE.md` with the reason** rather than letting
-the tree quietly contradict the file. Two constraints come with it:
-
-- Wrap every returned mujoco value in `np.asarray(..., dtype=np.float64)` or
-  `int(...)`, the same discipline `erp/sim/mujoco.py` keeps.
-- **Withhold the mujoco- and Qt-importing modules from `erp/viz/__init__.py`**,
-  which today re-exports only `geometry` so `import erp.viz` stays numpy-only
-  and CI can import it without `[viz]`. Same shape as `erp/io/__init__.py`
-  withholding `config`.
-
-**Dependencies.** Add a `[live]` extra (`pyqtgraph`, `PyQt5`) — not into
-`[viz]`, which is matplotlib. Add a mypy override for `pyqtgraph`, which ships
-no stubs, alongside the existing ones. Declare it in `pyproject.toml` only;
-`environment.yml` installs `-e .[dev,viz]` and does not carry package lists.
-
-## 4. Make it able to fail
-
-A demo that only ever looks good cannot distinguish a stack that works from one
-that works by accident. Carry the `--degrade` toggles from
-`scripts/demo_three_way.py`, where their real effects are already measured:
-
-| Mode | Effect | Measured |
+| `--degrade` | Effect | Measured (3 s scripted jog) |
 |---|---|---|
-| `swap` | link2's reading into link1's slot, `rows` unchanged | NIS 74 725 |
-| `overconfident` | declared `R` 100× tight, noise still honest | NIS 65 530 |
-| `zeros` | start from the keyframe, not the servoed equilibrium | **NIS unchanged** |
+| `swap` | link2's reading into link1's slot, `rows` unchanged | NIS 16 007, ghost detaches |
+| `overconfident` | declared `R` 100× tight, noise still honest | NIS 589, tracks but over-claims |
+| `zeros` | start from the keyframe, not the servoed equilibrium | **NIS unchanged** (5.70) |
 
-**Be precise about `zeros`.** It is a 113-σ bias in `h(x₀)` that does *not*
-survive the run: the tendon equality pulls the state back in ~2 physics steps,
-before the first measurement arrives at 5 ms. Saying it "wrecks the filter"
-would be the overstatement this repo's documents avoid everywhere else. The two
-that genuinely degrade are `swap` and `overconfident`.
+**Be precise about `zeros`.** Its 113-σ bias in `h(x₀)` does not survive: the
+tendon equality pulls the state back in ~2 physics steps, before the first
+measurement. The two that genuinely degrade are `swap` and `overconfident`.
 
-In the interactive demo the falsification is better than a number: under `swap`
-the **ghost visibly detaches** from the truth and stays detached. That is the
-shot worth having.
-
-## 5. Verify
+## 4. Verify
 
 ```bash
-conda run -n EKF ruff check software/src software/tests
-conda run -n EKF mypy software/src
+ruff check software/src software/tests
+mypy software/src
 grep -rEl "^\s*(from|import)\s+erp\.(sensors)" software/src/erp/estimators software/src/erp/models
-conda run -n EKF python -m pytest -q
-conda run -n EKF python scripts/make_golden_run.py --check
-```
-
-The environment is **`EKF`**, 3.11, with the package installed editable. There
-is no `erp` env on this machine. The grep must print nothing. The golden check
-must print `OK: reproduce golden_ekf_run.npz a rtol=1e-12`.
-
-Then, and this is not a CI step:
-
-```bash
+pytest -q
+python scripts/make_golden_run.py --check
 git status --short data/processed/ data/raw/
 ```
 
-**Must be empty.** A green golden check against a fixture you regenerated proves
-nothing.
+Run them from the project env (`erp` on the anaconda3 machine, `EKF` on the
+miniconda3 one; see CLAUDE.md). The grep must print nothing; the golden check must
+print `OK: reproduces golden_ekf_run.npz at rtol=1e-12`; the `git status` must be
+empty — a green golden check against a regenerated fixture proves nothing. This
+work should not move a digit of the golden run; if it does, you touched the
+estimation path. Do not regenerate the fixture.
 
-This work is additive and should not move a digit of the golden run. **If it
-does, that is a real finding, not a tolerance problem** — you touched the
-estimation path without meaning to. Do not regenerate the fixture.
+`scripts/` is not linted or type-checked by CI: run `ruff` over a changed script
+by hand. The live loop has no tests (it needs a display); the sensor, strips and
+ghost do, and `--replay --headless` is the loop's regression check.
 
-`scripts/` is not linted by CI, so run `ruff` over the new script by hand before
-committing; `demo_three_way.py` had `B905` violations that had never been
-checked for exactly this reason.
+## 5. Record it
 
-**The live loop gets no tests, deliberately** — it needs a display and it
-blocks. What does get tested: the new `Sensor` through the contract suite, the
-strip decimation arithmetic, and the ghost geom construction (which is pure
-array work and runs headless — it is how the `dataid` trap in
-`references/teleop.md` was found). Say in the script's docstring that the loop
-is untested and why.
+- Docstrings state units and reference frames, and *why* a choice is
+  load-bearing.
+- Measured numbers go in a docstring or `docs/demo_teleop.md`, never only in a
+  commit message.
+- Update `CLAUDE.md` if a module, extra or mujoco caller is added.
+- Commit as `feat:` / `fix:` with the repo's attribution line.
 
-## 6. Record it
+## 6. Stop and ask
 
-- **Docstrings state units and reference frames** for every physical quantity,
-  and record *why* a choice is load-bearing and what the failure looks like.
-  Match the density of `core/`, `io/` and `sensors/`.
-- **`CLAUDE.md`**: the directory map (new modules, which language), the
-  three-modules mujoco list, the `[live]` extra, and the test count.
-- **Measured numbers are never deleted.** Anything you measure building this —
-  frame budget, dropped samples, the NIS you see while jogging — goes in a
-  docstring or the ADR, not in a commit message that scrolls away.
-- **Commit** as `feat:`, ending with:
-
-```
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
-```
-
-## 7. Stop and ask
-
-- **Never run `notebooks/mypalletizer260EKF.ipynb`.** `SEND_TO_ROBOT = True` and
-  `RUN_ROBOT_WITH_IMU = True` are committed on `main` with `COM6`/`COM7`
-  hard-coded. Running it top to bottom opens both serial ports and drives real
-  hardware. Read it, edit it, do not execute it.
+- **Never run `notebooks/mypalletizer260EKF.ipynb` cells 14–15.**
+  `SEND_TO_ROBOT = True` and `RUN_ROBOT_WITH_IMU = True` are committed: they open
+  the serial ports and drive real hardware.
+- **`demo_teleop_real.py --arm real` moves the real arm.** Its default
+  (`--arm dry --imu sim`) touches no hardware; anything else needs the user's go.
 - The golden run moves and you believe it should.
-- The work drifts toward a stated non-goal — grasp planning, manipulation
-  policy, learning-based control, or hard real-time guarantees in Python.
-- Driving the **real** arm from the keyboard comes up. That is a different and
-  much more dangerous demo: this one is simulation only, and nothing here has
-  ever run against the Teensy.
+- The work drifts toward a non-goal: grasp planning, manipulation policy,
+  learning-based control, or hard real-time guarantees in Python.

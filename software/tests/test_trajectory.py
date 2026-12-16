@@ -22,7 +22,7 @@ import pytest
 from erp.trajectory import clamped_cubic_spline, resample, sine_sweep, slew_limit
 
 # The notebook's knobs (cell 3) and the golden run's (make_golden_run.py).
-PERIODO_S = 3
+PERIOD_S = 3
 DT = 0.002
 AMPS_DEG = (30.0, 10.0, 20.0)
 
@@ -69,7 +69,7 @@ def test_the_golden_pipeline_uses_the_package_generator() -> None:
 
     source = resolve_repo_path("scripts/make_golden_run.py").read_text(encoding="utf-8")
     assert "from erp.trajectory import sine_sweep" in source
-    assert "sine_sweep(AMPLITUDES_DEG, PERIODO_S, dt)" in source
+    assert "sine_sweep(AMPLITUDES_DEG, PERIOD_S, dt)" in source
     # And no second copy of the formula survives anywhere in it.
     assert "np.sin(w * t - np.pi / 2)" not in source
     assert erp.trajectory.sine_sweep is sine_sweep
@@ -79,7 +79,7 @@ def test_the_golden_pipeline_uses_the_package_generator() -> None:
 
 def test_the_sweep_starts_and_ends_at_zero() -> None:
     """Commanded from the `home` keyframe, so it must not begin with a step."""
-    _, q, _ = sine_sweep(AMPS_DEG, PERIODO_S, DT)
+    _, q, _ = sine_sweep(AMPS_DEG, PERIOD_S, DT)
     assert np.allclose(q[0], 0.0, atol=1e-12)
     assert np.allclose(q[-1], 0.0, atol=1e-12)
     assert np.allclose(np.rad2deg(q.max(axis=0)), 2 * np.array(AMPS_DEG), atol=1e-9)
@@ -95,10 +95,10 @@ def test_the_sample_spacing_is_not_dt() -> None:
     transport lag, which is presumably why it went unnoticed -- and the golden
     fixture was generated with it, so correcting it moves the fixture.
     """
-    t, _, _ = sine_sweep(AMPS_DEG, PERIODO_S, DT)
+    t, _, _ = sine_sweep(AMPS_DEG, PERIOD_S, DT)
     assert t.size == 1500
     spacing = float(np.diff(t)[0])
-    assert spacing == pytest.approx(PERIODO_S / 1499, rel=1e-15)
+    assert spacing == pytest.approx(PERIOD_S / 1499, rel=1e-15)
     assert spacing / DT == pytest.approx(1.000667, abs=1e-6)
     # Where the two clocks end up after the same number of steps.
     assert float(t[-1]) - (t.size - 1) * DT == pytest.approx(DT, abs=1e-9)
@@ -140,12 +140,12 @@ def test_dropping_the_chain_rule_factor_keeps_the_shape_and_breaks_the_scale() -
     differentiates `q` numerically. A missing `w` produces a wrong velocity
     plot and nothing else.
     """
-    _, _, qd = sine_sweep(AMPS_DEG, PERIODO_S, DT)
-    t = np.linspace(0, PERIODO_S, int(PERIODO_S / DT))
+    _, _, qd = sine_sweep(AMPS_DEG, PERIOD_S, DT)
+    t = np.linspace(0, PERIOD_S, int(PERIOD_S / DT))
     amps = np.deg2rad(AMPS_DEG)
-    qd_buggy = amps * np.cos(2 * np.pi / PERIODO_S * t - np.pi / 2)[:, None]  # no w
+    qd_buggy = amps * np.cos(2 * np.pi / PERIOD_S * t - np.pi / 2)[:, None]  # no w
 
-    w = 2 * np.pi / PERIODO_S
+    w = 2 * np.pi / PERIOD_S
     assert np.allclose(qd, qd_buggy * w, rtol=0, atol=1e-15)
     assert w == pytest.approx(2.0944, abs=1e-4)
     for k in range(3):
@@ -153,7 +153,7 @@ def test_dropping_the_chain_rule_factor_keeps_the_shape_and_breaks_the_scale() -
         assert corr == pytest.approx(1.0, abs=1e-12), "shape is unchanged, only scale"
     # The guard does NOT depend on qd: it differentiates q instead, and gets
     # the right answer either way.
-    _, q, _ = sine_sweep(AMPS_DEG, PERIODO_S, DT)
+    _, q, _ = sine_sweep(AMPS_DEG, PERIOD_S, DT)
     numeric = np.abs(np.gradient(np.rad2deg(q), t, axis=0)).max(axis=0)
     assert numeric == pytest.approx(np.rad2deg(np.abs(qd).max(axis=0)), rel=1e-3)
 
@@ -162,7 +162,7 @@ def test_dropping_the_chain_rule_factor_keeps_the_shape_and_breaks_the_scale() -
 
 def test_resample_preserves_the_endpoints() -> None:
     """The arm's final pose must be the commanded one, not the last kept sample."""
-    t, q, _ = sine_sweep(AMPS_DEG, PERIODO_S, DT)
+    t, q, _ = sine_sweep(AMPS_DEG, PERIOD_S, DT)
     t_r, q_r = resample(t, q, 25.0)
     assert t_r[0] == t[0]
     assert t_r[-1] == t[-1]
@@ -172,7 +172,7 @@ def test_resample_preserves_the_endpoints() -> None:
 
 def test_resample_hits_the_requested_rate() -> None:
     """1500 points at 2 ms do not fit 115200 baud with request/response."""
-    t, q, _ = sine_sweep(AMPS_DEG, PERIODO_S, DT)
+    t, q, _ = sine_sweep(AMPS_DEG, PERIOD_S, DT)
     t_r, q_r = resample(t, q, 25.0)
     assert len(t_r) == 76  # 3 s * 25 Hz + 1
     assert q_r.shape == (76, 3)
@@ -182,7 +182,7 @@ def test_resample_hits_the_requested_rate() -> None:
 
 def test_resample_never_returns_fewer_than_two_points() -> None:
     """A single point is not a trajectory; `max(2, ...)` is load-bearing."""
-    t, q, _ = sine_sweep(AMPS_DEG, PERIODO_S, DT)
+    t, q, _ = sine_sweep(AMPS_DEG, PERIOD_S, DT)
     t_r, q_r = resample(t, q, 0.01)  # 0.03 setpoints over 3 s
     assert len(t_r) == 2
     assert q_r.shape == (2, 3)
@@ -208,18 +208,18 @@ def test_resample_is_linear_between_samples() -> None:
     ],
 )
 def test_sine_sweep_refuses_nonsense(kwargs, match) -> None:
-    args = {"amplitudes_deg": AMPS_DEG, "period_s": PERIODO_S, "dt": DT} | kwargs
+    args = {"amplitudes_deg": AMPS_DEG, "period_s": PERIOD_S, "dt": DT} | kwargs
     with pytest.raises(ValueError, match=match):
         sine_sweep(**args)
 
 
 def test_sine_sweep_refuses_a_2d_amplitude() -> None:
     with pytest.raises(ValueError, match="1-D and non-empty"):
-        sine_sweep([[30.0, 10.0]], PERIODO_S, DT)
+        sine_sweep([[30.0, 10.0]], PERIOD_S, DT)
 
 
 def test_resample_refuses_mismatched_shapes() -> None:
-    t, q, _ = sine_sweep(AMPS_DEG, PERIODO_S, DT)
+    t, q, _ = sine_sweep(AMPS_DEG, PERIOD_S, DT)
     with pytest.raises(ValueError, match=r"q must be"):
         resample(t[:-1], q, 25.0)
     with pytest.raises(ValueError, match=r"t must be 1-D"):

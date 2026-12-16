@@ -13,7 +13,7 @@ What this replaces
 fixed 2 ms predicts, ``int(round(tk / dt))`` for placement, a ``k_now`` cursor
 that never rewinds, **no late-measurement branch and no counter**. It assumes
 one sorted, on-time stream, and a second sensor with a different latency breaks
-it silently -- which is the failure ADR-0001 D6 was written about.
+it silently.
 
 The step arithmetic here is deliberately the *same* arithmetic, because the
 golden run has to reproduce at ``rtol=1e-12`` across this move. What is new is

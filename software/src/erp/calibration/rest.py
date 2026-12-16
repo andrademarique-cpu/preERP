@@ -8,7 +8,7 @@ one of the reach-throughs the CI grep cannot see, so the direction is kept
 structurally impossible rather than merely agreed.
 
 English, beside ``sensors/`` and ``robot/``: this is sensor plumbing, not
-estimation. `CODEOWNERS` groups it the same way.
+estimation.
 
 Two entry points, one arithmetic:
 
@@ -27,8 +27,7 @@ is touched and the result says so in its ``note``.
 
 The result is valid *for that pose only*. A mounting tilt is not an additive
 offset once the link rotates, so what this removes is "bias + mounting at this
-pose", and calling it a sensor bias is a convenience. `docs/theory/
-finger_imu_ekf.md` § 6 is the standing warning that inflating or re-fitting
+pose", and calling it a sensor bias is a convenience. Inflating or re-fitting
 ``R`` does not repair a bias.
 
 On the ``R`` this returns

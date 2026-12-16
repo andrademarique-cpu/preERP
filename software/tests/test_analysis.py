@@ -191,7 +191,7 @@ def test_missing_truth_reports_none_and_not_zero() -> None:
     assert rep.nees_median is None
     assert rep.site_nees_median is None
     assert rep.coverage_2sigma is None
-    assert "no calculable" in rep.summary()
+    assert "not computable" in rep.summary()
 
 
 def test_state_nees_and_site_nees_land_on_their_targets() -> None:
@@ -232,10 +232,10 @@ def test_coverage_is_reported_per_axis_so_one_bad_axis_shows() -> None:
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"err": np.zeros((4, 2))}, "err y P van juntos"),
-        ({"p_true": np.zeros((4, 3))}, "van los tres o ninguno"),
-        ({"err": np.zeros((4, 2)), "P": np.zeros((5, 2, 2))}, "incompatibles"),
-        ({"err": np.zeros((4, 2)), "P": np.zeros((4, 3, 3))}, "deberia ser"),
+        ({"err": np.zeros((4, 2))}, "err and P go together"),
+        ({"p_true": np.zeros((4, 3))}, "all three or none"),
+        ({"err": np.zeros((4, 2)), "P": np.zeros((5, 2, 2))}, "incompatible"),
+        ({"err": np.zeros((4, 2)), "P": np.zeros((4, 3, 3))}, "should be"),
         ({"warmup_fraction": 1.0}, r"\[0, 1\)"),
     ],
 )
@@ -246,7 +246,7 @@ def test_inconsistent_inputs_are_refused(kwargs: dict[str, Any], match: str) -> 
 
 
 def test_empty_nis_is_refused() -> None:
-    with pytest.raises(ValueError, match="no vacio"):
+    with pytest.raises(ValueError, match="non-empty"):
         consistency_report(np.array([]), nz=12)
 
 

@@ -5,7 +5,7 @@ out by hand in four places (``notebooks/mypalletizer260EKF.ipynb`` cell 7,
 ``notebooks/viewer.ipynb``, ``scripts/demo_teleop_real.py`` and
 ``software/tests/test_robot.py``), and only one of them -- the teleop demo --
 attached the J3(J2) envelope. On the real arm the parallelogram makes J3's
-range depend on J2 (``docs/j2j3_envelope_handoff.md``): with J2 at 84 deg, J3
+range depend on J2 (measured in ``notebooks/Palletizer.ipynb``): with J2 at 84 deg, J3
 cannot pass ~21 deg, though the API box allows 60. That is how the arm
 behaves wherever it is commanded from, so the rule is attached here, by
 default, and :class:`~erp.robot.mypalletizer.MyPalletizerArm` applies it even

@@ -20,8 +20,8 @@ from erp.sensors.mujoco import rows_of
 from erp.sim.mujoco import h_dyn, state_dim
 from erp.sim.plant import (
     blind_variant,
-    distancias,
-    geoms_por_clase,
+    distances,
+    geoms_by_class,
     load_model,
     sensor_layout,
     state_dim_of,
@@ -111,7 +111,7 @@ def test_sensor_layout_matches_rows_of(plant) -> None:
 
 
 def test_sensor_layout_is_the_documented_one(plant) -> None:
-    """12 IMU channels then ``efector_pos``, which is never measured.
+    """12 IMU channels then ``effector_pos``, which is never measured.
 
     Written out because ``rows 12..14`` being output-only is load-bearing:
     ``make_R`` assigns those channels variance 1.0 by substring fallback, so
@@ -119,10 +119,10 @@ def test_sensor_layout_is_the_documented_one(plant) -> None:
     """
     model, _ = plant
     layout = sensor_layout(model)
-    assert list(layout) == [*IMU_SENSORS, "efector_pos"]
+    assert list(layout) == [*IMU_SENSORS, "effector_pos"]
     assert layout["link1_acc"] == slice(0, 3)
     assert layout["link2_gyro"] == slice(9, 12)
-    assert layout["efector_pos"] == slice(12, 15)
+    assert layout["effector_pos"] == slice(12, 15)
 
 
 def test_load_model_names_the_keyframes_it_has(xml_path) -> None:
@@ -356,7 +356,7 @@ def test_distancias_is_mujocos_own_contact_depth(plant) -> None:
     import mujoco as mj
 
     model, _ = plant
-    herr, obs = geoms_por_clase(model)
+    herr, obs = geoms_by_class(model)
 
     oracle = mj.MjData(model)
     qpos = _pose(model, oracle, FLOOR_POSE)
@@ -366,7 +366,7 @@ def test_distancias_is_mujocos_own_contact_depth(plant) -> None:
                   if floor in (int(c.geom1), int(c.geom2)) and
                   {int(c.geom1), int(c.geom2)} & set(herr.tolist()))
 
-    dist, normal = distancias(model, mj.MjData(model), qpos, herr, obs)
+    dist, normal = distances(model, mj.MjData(model), qpos, herr, obs)
     k = int(np.flatnonzero(obs == floor)[0])
     assert dist[k] == pytest.approx(deepest, abs=1e-9)
     assert dist[k] < -0.01, "the pose should be well inside the floor"
@@ -379,19 +379,19 @@ def test_distancias_is_mujocos_own_contact_depth(plant) -> None:
     np.testing.assert_allclose(normal[k], [0.0, 0.0, 1.0], atol=1e-6)
     # Close enough to be inside `dist_max` (50 mm), so a direction exists.
     near = _pose(model, mj.MjData(model), {"link1": 1.0, "link2": 0.0})   # ~20 mm up
-    above, n_above = distancias(model, mj.MjData(model), near, herr, obs)
+    above, n_above = distances(model, mj.MjData(model), near, herr, obs)
     assert 0.0 < above[k] < 0.05
     np.testing.assert_allclose(n_above[k], [0.0, 0.0, 1.0], atol=1e-6)
 
 
-def test_geoms_por_clase_finds_tool_and_solids_without_names() -> None:
+def test_geoms_by_class_finds_tool_and_solids_without_names() -> None:
     """Collision class, not a name list: the stair wrapper's six blocks come in alone."""
-    xml = resolve_repo_path(*XML[:-1], "MyPalletizer260_escaleras.xml")
+    xml = resolve_repo_path(*XML[:-1], "MyPalletizer260_stairs.xml")
     model, _ = load_model(xml)
-    herr, obs = geoms_por_clase(model)
-    assert [model.geom(int(g)).name for g in herr] == ["ee_collider"]
+    tool, obs = geoms_by_class(model)
+    assert [model.geom(int(g)).name for g in tool] == ["ee_collider"]
     names = {model.geom(int(g)).name for g in obs}
-    assert names == {"floor", "esc_A1", "esc_A2", "esc_A3", "esc_B1", "esc_B2", "esc_B3"}
+    assert names == {"floor"} | {f"stair_{s}{k}" for s in "AB" for k in (1, 2, 3)}
 
 
 def test_the_scenery_does_not_move_the_physics(xml_path) -> None:
@@ -431,7 +431,7 @@ def test_the_scenery_does_not_move_the_physics(xml_path) -> None:
 
 FSR_XML = ("mechanical", "mujoco_assets", "MyPalletizer260", "MyPalletizer260_fsr.xml")
 FSR_STAIRS_XML = ("mechanical", "mujoco_assets", "MyPalletizer260",
-                  "MyPalletizer260_fsr_escaleras.xml")
+                  "MyPalletizer260_fsr_stairs.xml")
 
 
 def _x_of(q: list[float]) -> np.ndarray:
@@ -467,7 +467,7 @@ def test_contact_jacobian_matches_finite_differences(q) -> None:
     """Analytic dd/dx (mj_jac along the normal) against central differences.
 
     Poses outside and inside solids, including one inside a stair block where J1
-    has a gradient. d itself must equal `distancias` restricted to `fsr_tip`.
+    has a gradient. d itself must equal `distances` restricted to `fsr_tip`.
     """
     import mujoco as mj
 
@@ -486,8 +486,8 @@ def test_contact_jacobian_matches_finite_differences(q) -> None:
     assert not D[4:].any(), "velocity and activation do not move the distance"
 
     tip = np.array([model.geom("fsr_tip").id])
-    _, obs = geoms_por_clase(model)
-    ref, _ = distancias(model, mj.MjData(model), x[:4], tip, obs, dist_max=0.5)
+    _, obs = geoms_by_class(model)
+    ref, _ = distances(model, mj.MjData(model), x[:4], tip, obs, dist_max=0.5)
     assert d == pytest.approx(float(ref.min()), abs=1e-12)
 
 
@@ -496,7 +496,7 @@ def test_fsr_force_and_the_geometry_agree_on_contact() -> None:
 
     Driven by the servo into the floor at several depths: clear of the floor the
     pad reads 0 N, and in contact it reads tens of newtons with d < 0. The
-    tool contact class (`contacto.xml`) holds it to ~0.5 mm; the 2 mm bound
+    tool contact class (`contact.xml`) holds it to ~0.5 mm; the 2 mm bound
     below is deliberately loose, it only catches a return to the soft default.
     """
     import mujoco as mj
@@ -528,6 +528,6 @@ def test_contact_geometry_is_validated() -> None:
         MujocoContactGeometry(bare, bare_data, nx=11)
     with pytest.raises(ValueError, match="nx"):
         MujocoContactGeometry(model, data, nx=4)
-    with pytest.raises(ValueError, match="solidos"):
+    with pytest.raises(ValueError, match="solids"):
         blind_model, blind_data = blind_variant(resolve_repo_path(*FSR_XML))
         MujocoContactGeometry(blind_model, blind_data, nx=11)

@@ -1,46 +1,34 @@
-"""Demo de tres vias: verdad de la planta, sensor virtual con ruido, estimacion del EKF.
+"""Three-way demo: plant truth, noisy virtual sensor, EKF estimate.
 
-Fase P8 de ADR-0002. Es el artefacto de aceptacion de la fase y lo que hay que
-correr para *ver* al filtro trabajar.
+ADR-0002 phase P8's acceptance artifact, and what to run to *see* the filter work.
 
-    python scripts/demo_three_way.py                 # sin pantalla, escribe las figuras
-    python scripts/demo_three_way.py --live          # ademas abre el visor de MuJoCo
-    python scripts/demo_three_way.py --degrade swap  # la misma corrida, rota a proposito
+    python scripts/demo_three_way.py                 # headless, writes the figures
+    python scripts/demo_three_way.py --live          # also opens the MuJoCo viewer
+    python scripts/demo_three_way.py --degrade swap  # the same run, broken on purpose
 
-QUE MUESTRA, Y QUE NO. Las tres senales son de la MISMA magnitud y no son
-intercambiables:
+WHAT IT SHOWS, AND WHAT IT DOES NOT. The three signals share units and are not
+interchangeable:
 
-  verdad     el modelo de planta SIN editar, integrado bajo la consigna. Solo
-             existe en simulacion. No es el modelo sobre el que corre el filtro.
-  medido     `SimSensor` sobre esa salida grabada, con ruido sacado de N(0, R) y
-             liberado a ~20 Hz con latencia.
-  estimado   `h(x_hat)` del EKF ciego, que corre sobre `blind_variant` y nunca ve
-             la consigna.
+  truth      the UNEDITED plant model, integrated under the command. Exists only
+             in simulation; it is not the model the filter runs on.
+  measured   `SimSensor` over that recorded output, with noise drawn from
+             N(0, R) and released at ~20 Hz with latency.
+  estimated  `h(x_hat)` of the blind EKF, which runs on `blind_variant` and never
+             sees the command.
 
-Y aca esta la parte incomoda, que el script tambien imprime al terminar: el
-sensor virtual saca su ruido de LA MISMA `R` que se le da al filtro, y la planta
-ES el modelo. O sea que al filtro se le entrega exactamente el mundo que supone.
-Medido sobre esta corrida: NIS mediana ~9.6 contra un objetivo de 12. Sobre el
-brazo real, el mismo filtro da NIS mediana 29. Esa diferencia es el contenido
-honesto de la demo.
+The uncomfortable part, which the script also prints: the virtual sensor draws
+its noise from THE SAME `R` the filter is given, and the plant IS the model, so
+the filter gets exactly the world it assumes. Measured here: NIS median ~9.6
+against a target of 12. On the real arm the same filter gives a median of 29.
+That gap is the demo's honest content.
 
-Por eso esto es un chequeo de PLOMERIA -- que los sellos de tiempo, los indices
-de fila, los mapas de ejes y el lazo estan alineados -- y no evidencia de que el
-estimador sea bueno. La evidencia son NEES y NIS, que
-`erp.analysis.consistency_report` calcula y este script reporta, nunca lo bien
-que una linea sigue a otra.
+So this is a PLUMBING check (timestamps, row indices, axis maps, the loop), not
+evidence that the estimator is good. The evidence is NEES and NIS, computed by
+`erp.analysis.consistency_report`, never how well one line follows another.
 
-`--degrade` existe para que la demo PUEDA fallar. Una demo que solo se ve bien
-no distingue un stack que anda de uno que anda de casualidad.
-
-El lazo en vivo no tiene tests y es deliberado: necesita pantalla y bloquea. Lo
-que si esta cubierto en la suite rapida es la aritmetica de abajo --
-`test_viz.py` para la geometria de la elipse y `test_analysis.py` para el
-veredicto.
-
-Castellano, como su unico hermano en `scripts/`. Las etiquetas de las figuras
-salen de `erp.viz`, que es ingles: es el mismo corte que el resto del repo,
-plomeria en ingles y fisica en castellano.
+`--degrade` exists so the demo CAN fail. The live loop has no tests on purpose
+(it needs a screen and blocks); the arithmetic under it is covered by
+`test_viz.py` and `test_analysis.py`.
 """
 
 from __future__ import annotations
@@ -69,14 +57,14 @@ from erp.sim.plant import blind_variant, load_model, warmup_to_rest
 XML_RELATIVE = Path("mechanical/mujoco_assets/MyPalletizer260/MyPalletizer260.xml")
 FIGURE_DIR = Path("data/processed/figures")
 
-# Identicos a los de `make_golden_run.py`: la demo tiene que ser comparable con
-# la corrida congelada, y dos juegos de constantes serian dos experimentos.
-PERIODO_S = 3
+# Identical to `make_golden_run.py`'s: the demo must be comparable with the frozen
+# run, and two sets of constants would be two experiments.
+PERIOD_S = 3
 AMPLITUDES_DEG = (30.0, 10.0, 20.0)
 WARMUP_STEPS = 100
-SIG_ALPHA = 12.0        # rad/s^2 (1 sigma) por paso: DWNA a dt = 2 ms
-SIG_ACT_BLIND = 5e-3    # rad por paso: random walk de la activacion
-SIG_CM = 1e-4           # rad por paso a lo largo del modo comun
+SIG_ALPHA = 12.0        # rad/s^2 (1 sigma) per step: DWNA at dt = 2 ms
+SIG_ACT_BLIND = 5e-3    # rad per step: activation random walk
+SIG_CM = 1e-4           # rad per step along the common mode
 IMU_RATE_HZ = 20.0
 IMU_LATENCY_S = 0.005
 
@@ -84,20 +72,20 @@ DEGRADATIONS = ("none", "swap", "zeros", "overconfident")
 
 
 def build_truth(xml_path: Path) -> dict[str, Any]:
-    """Integra la planta SIN editar bajo la consigna y graba lo que leeria.
+    """Integrate the UNEDITED plant under the command and record what it reads.
 
-    La planta, no `blind_variant`: el modelo sin editar es el que GENERA la
-    verdad y nunca es sobre el que corre el filtro -- `test_plant.py` afirma que
-    la planta falla el contrato `na == 3` del filtro.
+    The plant, not `blind_variant`: the unedited model GENERATES truth and is
+    never the one the filter runs on (`test_plant.py` asserts the plant fails
+    the filter's `na == 3` contract).
 
-    -> dict con t (s), sensordata (N, nsensordata), q_target (N, 3) rad y el
-       modelo/data de la planta para el visor.
+    -> dict with t (s), sensordata (N, nsensordata), q_target (N, 3) rad and the
+       plant model for the viewer.
     """
     from erp.trajectory import sine_sweep
 
     model, data = load_model(xml_path)
     dt = float(model.opt.timestep)
-    t, q_target, _ = sine_sweep(AMPLITUDES_DEG, PERIODO_S, dt)
+    t, q_target, _ = sine_sweep(AMPLITUDES_DEG, PERIOD_S, dt)
 
     data.ctrl[:3] = q_target[0]
     for _ in range(WARMUP_STEPS):
@@ -109,7 +97,7 @@ def build_truth(xml_path: Path) -> dict[str, Any]:
     for i in range(n):
         data.ctrl[:3] = q_target[i]
         mj.mj_step(model, data)
-        # sensordata se lee DESPUES del paso, como en la corrida congelada.
+        # sensordata is read AFTER the step, as in the frozen run.
         sensordata[i] = data.sensordata
         qpos[i] = data.qpos
     return {"t": t, "sensordata": sensordata, "qpos": qpos, "q_target": q_target,
@@ -117,25 +105,23 @@ def build_truth(xml_path: Path) -> dict[str, Any]:
 
 
 def run_estimator(truth: dict[str, Any], xml_path: Path, degrade: str) -> dict[str, Any]:
-    """Corre el EKF ciego sobre un `SimSensor` armado desde la verdad."""
+    """Run the blind EKF over a `SimSensor` built from the truth."""
     cfg = load_config()
     decoder = build_decoder(cfg.imu)
     model_b, data_b = blind_variant(xml_path)
     nx = state_dim(model_b)
 
-    # Las filas son SIEMPRE las correctas. Una permutacion aplicada a los dos
-    # lados -- verdad y medicion -- es consistente y no rompe nada, que es el
-    # primer intento de este toggle y no degradaba absolutamente nada.
+    # The rows are ALWAYS the right ones. A permutation applied to both sides
+    # (truth and measurement) is consistent and breaks nothing.
     imu_rows = rows_of(model_b, *cfg.imu.layout)
-    ef_rows = rows_of(model_b, "efector_pos")
+    ef_rows = rows_of(model_b, "effector_pos")
 
     sensordata = truth["sensordata"]
     if degrade == "swap":
-        # El cableado que el ajuste descarta: la lectura de link2 entregada en la
-        # ranura de link1. `rows` sigue diciendo link1, asi que el filtro compara
-        # su prediccion de un eslabon contra el acelerometro del otro. Nada
-        # cambia de forma ni de unidades -- es el modo de falla silencioso que
-        # ADR-0002 3.3 describe.
+        # The wiring the fit rejects: link2's reading delivered in link1's slot.
+        # `rows` still says link1, so the filter compares its prediction for one
+        # link against the other's accelerometer. No shape or unit changes: the
+        # silent failure mode of ADR-0002 3.3.
         sensordata = np.array(truth["sensordata"], copy=True)
         for a, b in (("link1_acc", "link2_acc"), ("link1_gyro", "link2_gyro")):
             ra, rb = rows_of(model_b, a), rows_of(model_b, b)
@@ -150,23 +136,22 @@ def run_estimator(truth: dict[str, Any], xml_path: Path, degrade: str) -> dict[s
     )
     ms = sensor.drain()
     if degrade == "overconfident":
-        # La R del FILTRO es la que viaja en la medicion, no la del constructor
-        # del EKF: `FilterRunner.ingest` pasa `m.R` a `update`. Degradar
-        # `EKF.R` no hacia nada, que es el segundo toggle que no degradaba nada.
-        # El ruido ya se sorteo con la R honesta; aca solo se declara 100 veces
-        # menor, o sea un filtro que se cree 10 veces mas preciso de lo que es.
+        # The filter's R travels in the measurement, not the EKF constructor's:
+        # `FilterRunner.ingest` passes `m.R` to `update`, so degrading `EKF.R`
+        # would do nothing. The noise was drawn with the honest R; here it is
+        # only declared 100x smaller, a filter that thinks it is 10x more precise.
         rows_ro, R_small = shared_rows_R(imu_rows, R / 100.0)
         ms = [Measurement(m.z, m.timestamp, rows_ro, R_small, m.source) for m in ms]
 
     q0 = truth["q_target"][0]
     x_raw = np.zeros(nx)
-    x_raw[: model_b.nv] = data_b.qpos[: model_b.nv]     # keyframe `home`, sin calentar
+    x_raw[: model_b.nv] = data_b.qpos[: model_b.nv]     # keyframe `home`, no warmup
     x_warm = np.r_[warmup_to_rest(model_b, data_b, q0), q0]
     x0 = x_raw if degrade == "zeros" else x_warm
 
-    # Sesgo ESTATICO de arrancar mal, en sigmas del canal peor. Medido aca y no
-    # citado: h(x_warm)[link2_acc_x] = 9.810 m/s^2 contra 4.144 desde el
-    # keyframe, o sea 5.7 m/s^2 sobre un sigma de 0.05 -> ~113 sigma.
+    # STATIC bias of a bad start, in sigmas of the worst channel. Measured here:
+    # h(x_warm)[link2_acc_x] = 9.810 m/s^2 against 4.144 from the keyframe,
+    # 5.7 m/s^2 over a sigma of 0.05 -> ~113 sigma.
     u0 = np.zeros(model_b.nu)
     dh = np.abs(h_dyn(x_raw, u0, model_b, data_b)[imu_rows]
                 - h_dyn(x_warm, u0, model_b, data_b)[imu_rows])
@@ -180,9 +165,9 @@ def run_estimator(truth: dict[str, Any], xml_path: Path, degrade: str) -> dict[s
     hist = runner.run(ms)
     p_est, C_est = propagate_to_site(hist.x, hist.P, model_b, data_b, ef_rows)
 
-    # Verdad del efector: la planta la publica como sensor `framepos`, asi que
-    # sale del mismo log, sin volver a calcular cinematica.
-    ef_rows_plant = rows_of(truth["model"], "efector_pos")
+    # Effector truth: the plant publishes it as a `framepos` sensor, so it comes
+    # from the same log without recomputing kinematics.
+    ef_rows_plant = rows_of(truth["model"], "effector_pos")
     p_true_full = truth["sensordata"][:, ef_rows_plant]
     p_true = np.asarray([
         p_true_full[min(round(tk / truth["dt"]), len(p_true_full) - 1)] for tk in hist.t
@@ -206,8 +191,8 @@ def _figures(truth: dict[str, Any], est: dict[str, Any], out_dir: Path, degrade:
     rows = est["imu_rows"]
     t_meas, y_meas = est["t_meas"], est["y_meas"]
 
-    # Dos canales, uno de cada tipo: un acelerometro y un giroscopo. Con 12 el
-    # grafico no se lee y la pregunta es la misma.
+    # Two channels, one of each kind (accelerometer, gyro). Twelve would not be
+    # readable and the question is the same.
     channels = [0, 6]
     labels = [f"{n}_{a}" for n, a in (("link1_acc", "x"), ("link1_gyro", "x"))]
     idx = np.clip((hist.t / truth["dt"]).round().astype(int), 0, len(truth["t"]) - 1)
@@ -235,23 +220,23 @@ def _figures(truth: dict[str, Any], est: dict[str, Any], out_dir: Path, degrade:
         hist.t, est["p_est"], est["C_est"], p_true=est["p_true"],
         title=f"end-effector, +-2 sigma ({degrade})",
     ).savefig(out_dir / f"effector_band{suffix}.png")
-    print(f"figuras en {out_dir}")
+    print(f"figures in {out_dir}")
 
 
 def _live(truth: dict[str, Any], est: dict[str, Any]) -> None:
-    """Visor de MuJoCo con el brazo moviendose, al ritmo de un `RateLoop`.
+    """MuJoCo viewer with the arm moving, paced by a `RateLoop`.
 
-    Se pauta con `RateLoop` y no con `sleep(1/rate)` acumulado: medido sobre 76
-    ticks a 25 Hz, el lazo acumulado termina 65.4 ms tarde y su error crece
-    monotonamente, contra 0.0 ms con plazos absolutos.
+    `RateLoop`, not a cumulative `sleep(1/rate)`: over 76 ticks at 25 Hz the
+    cumulative loop ends 65.4 ms late with a monotonically growing error, against
+    0.0 ms with absolute deadlines.
     """
     import mujoco.viewer
 
     model, dt = truth["model"], truth["dt"]
     data = mj.MjData(model)
     n = len(truth["t"])
-    stride = max(1, round((1.0 / 60.0) / dt))   # ~60 fps, no un frame por paso
-    print("visor abierto: cerralo para terminar")
+    stride = max(1, round((1.0 / 60.0) / dt))   # ~60 fps, not one frame per step
+    print("viewer open: close it to finish")
     with mujoco.viewer.launch_passive(model, data) as viewer:
         for tick in RateLoop(WallClock(), 60.0, count=n // stride):
             if not viewer.is_running():
@@ -264,11 +249,11 @@ def _live(truth: dict[str, Any], est: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--live", action="store_true", help="abre el visor de MuJoCo")
+    ap.add_argument("--live", action="store_true", help="open the MuJoCo viewer")
     ap.add_argument("--degrade", choices=DEGRADATIONS, default="none",
-                    help="rompe la corrida a proposito, para que la demo pueda fallar")
-    ap.add_argument("--out", type=Path, default=None, help="directorio de figuras")
-    ap.add_argument("--no-figures", action="store_true", help="solo el reporte")
+                    help="break the run on purpose, so the demo can fail")
+    ap.add_argument("--out", type=Path, default=None, help="figure directory")
+    ap.add_argument("--no-figures", action="store_true", help="report only")
     args = ap.parse_args(argv)
 
     xml_path = resolve_repo_path(*XML_RELATIVE.parts)
@@ -282,34 +267,30 @@ def main(argv: list[str] | None = None) -> int:
     }
     rep = consistency_report(np.asarray(hist.nis), warmup_fraction=0.5, **kw)
     rep_all = consistency_report(np.asarray(hist.nis), warmup_fraction=0.0, **kw)
-    print(f"\n=== demo de tres vias (degrade = {args.degrade}) ===")
-    print(f"{len(hist.t)} pasos, {len(hist.nis)} actualizaciones, "
-          f"{est['discarded']} descartadas")
-    print("\n-- segunda mitad (el veredicto estandar) --")
+    print(f"\n=== three-way demo (degrade = {args.degrade}) ===")
+    print(f"{len(hist.t)} steps, {len(hist.nis)} updates, "
+          f"{est['discarded']} discarded")
+    print("\n-- second half (the standard verdict) --")
     print(rep.summary())
-    # La ventana completa va tambien, y no por completitud: descartar la primera
-    # mitad descarta el transitorio de P0 A PROPOSITO, y un arranque mal
-    # inicializado VIVE en ese transitorio. Con solo la segunda mitad,
-    # `--degrade zeros` daba numeros identicos a la corrida sana -- un
-    # diagnostico que no diagnostica.
-    print("\n-- ventana completa --")
+    # The full window too: dropping the first half drops P0's transient ON
+    # PURPOSE, and a badly initialised start LIVES in that transient.
+    print("\n-- full window --")
     print(rep_all.summary())
     print(
-        f"\nsesgo estatico de arrancar del keyframe en vez del equilibrio servoado:"
-        f" {est['rest_bias_sigmas']:.0f} sigma en el peor canal.\n"
-        "Y esto hay que decirlo con precision, porque exagerarlo seria peor que\n"
-        "callarlo: ese sesgo NO sobrevive a la corrida. La igualdad del tendon\n"
-        "devuelve el estado al equilibrio en ~2 pasos de fisica, antes de que\n"
-        "llegue la primera medicion (5 ms de latencia = 2.5 pasos), asi que\n"
-        "`--degrade zeros` deja el NIS intacto. Es un sesgo de h(x0), no una\n"
-        "corrida degradada. Los toggles que SI degradan son swap y overconfident."
+        f"\nstatic bias of starting from the keyframe instead of the servoed equilibrium:"
+        f" {est['rest_bias_sigmas']:.0f} sigma on the worst channel.\n"
+        "Precisely: that bias does NOT survive the run. The tendon equality returns\n"
+        "the state to equilibrium in ~2 physics steps, before the first measurement\n"
+        "arrives (5 ms latency = 2.5 steps), so `--degrade zeros` leaves the NIS\n"
+        "intact. It is a bias of h(x0), not a degraded run. The toggles that DO\n"
+        "degrade are swap and overconfident."
     )
     print(
-        "\nQue significa: el sensor virtual saca su ruido de la MISMA R que se le\n"
-        "da al filtro y la planta ES el modelo, asi que esto verifica la plomeria\n"
-        "(sellos de tiempo, filas, ejes, lazo), no la calidad del estimador. Sobre\n"
-        "el brazo real el mismo filtro da NIS mediana 29 contra el objetivo 12.\n"
-        "Para ver la demo fallar: --degrade swap | overconfident."
+        "\nWhat it means: the virtual sensor draws its noise from the SAME R the\n"
+        "filter is given and the plant IS the model, so this checks the plumbing\n"
+        "(timestamps, rows, axes, loop), not the estimator's quality. On the real\n"
+        "arm the same filter gives NIS median 29 against the target 12.\n"
+        "To see the demo fail: --degrade swap | overconfident."
     )
 
     if not args.no_figures:

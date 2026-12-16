@@ -1,14 +1,22 @@
-# software/src/erp/sim/mujoco.py
+"""The only module that calls the MuJoCo API for the dynamics.
+
+Every function returns plain float64 arrays (or ints), so no ``Any`` from the
+untyped ``mujoco`` package leaks into the estimator. The filter state is
+``[qpos[:nv], qvel[:nv], act[:na]]``: positions live in the tangent space
+(``nv``, not ``nq``), which is what makes the finite-difference Jacobians valid.
+"""
+
 import mujoco as mj
 import numpy as np
 
 
 def state_dim(m: mj.MjModel) -> int:
-    """nx de MuJoCo: posiciones en el espacio tangente (nv, no nq) + activaciones."""
+    """MuJoCo's nx: tangent-space positions (nv, not nq) + velocities + activations."""
     return int(2 * m.nv + m.na)
 
+
 def _load(model: mj.MjModel, data: mj.MjData, x: np.ndarray, u: np.ndarray) -> None:
-    """Estado del filtro -> MjData. mj_resetData primero para evitar estado residual."""
+    """Filter state -> MjData. ``mj_resetData`` first, so no residual state leaks."""
     nv, na = model.nv, model.na
     mj.mj_resetData(model, data)
     data.qpos[:nv] = x[:nv]
@@ -17,24 +25,27 @@ def _load(model: mj.MjModel, data: mj.MjData, x: np.ndarray, u: np.ndarray) -> N
         data.act[:na] = x[2 * nv:2 * nv + na]
     data.ctrl[:] = u
 
+
 def _dump(model: mj.MjModel, data: mj.MjData) -> np.ndarray:
-    """MjData -> vector de estado, en el mismo orden que espera _load."""
+    """MjData -> state vector, in the order ``_load`` expects."""
     nv, na = model.nv, model.na
     p = [data.qpos[:nv].copy(), data.qvel[:nv].copy()]
     if na:
         p.append(data.act[:na].copy())
     return np.concatenate(p)
 
+
 def f_dyn(x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData) -> np.ndarray:
-    """x_{k+1} = f(x_k, u_k) -- un mj_step. -> (nx,)"""
+    """x_{k+1} = f(x_k, u_k): one ``mj_step``. -> (nx,)"""
     _load(model, data, x, u)
     mj.mj_step(model, data)
     return _dump(model, data)
 
+
 def F_dyn(
     x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData, eps: float = 1e-6
 ) -> np.ndarray:
-    """F = df/dx evaluado en (x, u) -- el bloque A de mjd_transitionFD."""
+    """F = df/dx at (x, u): the A block of ``mjd_transitionFD``."""
     _load(model, data, x, u)
     mj.mj_forward(model, data)
     n = state_dim(model)
@@ -42,42 +53,40 @@ def F_dyn(
     mj.mjd_transitionFD(model, data, eps, True, F, None, None, None)
     return F
 
+
 def h_dyn(x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData) -> np.ndarray:
-    """z = h(x, u) -- que leerian los sensores en el estado x con el control u."""
+    """z = h(x, u): what the sensors would read in state x under control u."""
     _load(model, data, x, u)
     mj.mj_forward(model, data)
-    # Annotated and copied: data.sensordata is Any (mujoco has no py.typed) and
-    # is a live view into MjData that the next mj_forward overwrites.
+    # Copied: data.sensordata is Any (mujoco has no py.typed) and is a live view
+    # that the next mj_forward overwrites.
     z: np.ndarray = np.array(data.sensordata, dtype=np.float64)
     return z
+
 
 def H_dyn(
     x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData, eps: float = 1e-6
 ) -> np.ndarray:
-    """H = dh/dx -- el bloque C de mjd_transitionFD."""
+    """H = dh/dx: the C block of ``mjd_transitionFD``."""
     _load(model, data, x, u)
     mj.mj_forward(model, data)
     H = np.zeros((model.nsensordata, state_dim(model)))
     mj.mjd_transitionFD(model, data, eps, True, None, None, H, None)
     return H
 
+
 def step_with_jacobian(
     x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData, eps: float = 1e-6
 ) -> tuple[np.ndarray, np.ndarray]:
-    """(x_{k+1}, F) desde UNA sola carga de MjData, en vez de dos.
+    """(x_{k+1}, F) from ONE MjData load instead of two.
 
-    Equivale exactamente a `F_dyn(x, u)` seguido de `f_dyn(x, u)` -- verificado
-    bit a bit, no `allclose`. Se puede compartir la carga porque
-    `mjd_transitionFD` deja `qpos`/`qvel`/`act` como los encontro, asi que el
-    `mj_step` de abajo arranca del estado nominal.
-
-    Devolver el par junta las dos cosas que TIENEN que salir del mismo punto de
-    linealizacion: F es df/dx evaluada en el x de ANTES del paso. Pedirlas por
-    separado deja abierta la posibilidad de evaluarlas en x distintos, que es un
-    bug que no se ve -- el filtro sigue corriendo y solo diverge de a poco.
-
-    El ahorro de tiempo es real pero chico (~11% del predict): el costo lo pone
-    `mjd_transitionFD`, que hace nx+1 evaluaciones internas, no la carga.
+    Bit-identical to ``F_dyn`` followed by ``f_dyn``: ``mjd_transitionFD``
+    restores ``qpos``/``qvel``/``act``, so the ``mj_step`` below starts from the
+    nominal state. Returning the pair guarantees both come from the same
+    linearisation point (F is df/dx at the x *before* the step); asking for them
+    separately allows evaluating them at different x, a bug that does not crash
+    but slowly diverges. The time saved is small (~10%): ``mjd_transitionFD``'s
+    nx+1 internal evaluations are the real cost.
     """
     _load(model, data, x, u)
     mj.mj_forward(model, data)
@@ -91,14 +100,12 @@ def step_with_jacobian(
 def observe_with_jacobian(
     x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData, eps: float = 1e-6
 ) -> tuple[np.ndarray, np.ndarray]:
-    """(z, H) desde UNA sola carga. Equivale a `H_dyn(x, u)` + `h_dyn(x, u)`.
+    """(z, H) from ONE load. Equivalent to ``H_dyn`` + ``h_dyn``.
 
-    OJO CON EL SEGUNDO `mj_forward`, QUE NO ES REDUNDANTE. `mjd_transitionFD`
-    restaura el ESTADO pero deja `sensordata` con lo que calculo en su ultima
-    perturbacion. Leerlo directo despues da un z equivocado en 4.3e-4 -- contra
-    un sig_acc de 0.05 es ~1% de sigma: chico como para parecer un problema de
-    tolerancia y grande como para mover la corrida congelada. El `mj_forward`
-    recalcula los sensores desde el estado ya restaurado.
+    THE SECOND ``mj_forward`` IS NOT REDUNDANT. ``mjd_transitionFD`` restores the
+    state but leaves ``sensordata`` at its last finite-difference perturbation;
+    reading it directly gives a z wrong by 4.3e-4 (~1% of sig_acc, small enough
+    to look like a tolerance problem, large enough to move the golden run).
     """
     _load(model, data, x, u)
     mj.mj_forward(model, data)
@@ -109,17 +116,16 @@ def observe_with_jacobian(
     return z, H
 
 
-def _h_gravedad(
+def _h_gravity(
     x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData
 ) -> np.ndarray:
-    """`h(x, u)` con `qacc := 0` antes de la etapa de aceleracion. -> (nsensordata,)
+    """``h(x, u)`` with ``qacc := 0`` before the acceleration stage. -> (nsensordata,)
 
-    `mj_forward` calcula todo (posicion, velocidad, restricciones); despues se
-    pone `qacc` en cero y se rehacen `mj_rnePostConstraint` (las `cacc` de los
-    cuerpos) y `mj_sensorAcc` (los sensores de aceleracion). Lo que queda en un
-    acelerometro es la gravedad mas los terminos de velocidad (centripeta y
-    Coriolis, de `qvel`); lo que se va es la aceleracion instantanea del
-    balance de fuerzas. Giroscopos y sensores de posicion/velocidad no cambian.
+    After ``mj_forward``, ``qacc`` is zeroed and ``mj_rnePostConstraint`` (body
+    ``cacc``) and ``mj_sensorAcc`` are re-run. An accelerometer then reads
+    gravity plus the velocity terms (centripetal, Coriolis); the instantaneous
+    acceleration from the force balance is gone. Gyros and position/velocity
+    sensors are unchanged.
     """
     _load(model, data, x, u)
     mj.mj_forward(model, data)
@@ -130,37 +136,33 @@ def _h_gravedad(
     return z
 
 
-def observe_gravedad_with_jacobian(
+def observe_gravity_with_jacobian(
     x: np.ndarray, u: np.ndarray, model: mj.MjModel, data: mj.MjData, eps: float = 1e-6
 ) -> tuple[np.ndarray, np.ndarray]:
-    """(z, H) con el acelerometro de GRAVEDAD: `qacc := 0` en la prediccion.
+    """(z, H) with the GRAVITY accelerometer: ``qacc := 0`` in the prediction.
 
-    POR QUE EXISTE. Con `observe_with_jacobian` el acelerometro lee el `qacc`
-    instantaneo de `mj_forward`, y en el brazo ese `qacc` es ~100 veces mas
-    sensible a un corrimiento chico del estado que la gravedad a la pose: el
-    servo tiene kp/M ~ 9000 s^-2 y el tendon del paralelogramo (`solref` 0.004)
-    tira de la junta `act`, casi sin masa (M = 1e-4). Medido 2026-12-15 en la
-    sesion `20261215-184753` del brazo real:
+    Why it exists: with ``observe_with_jacobian`` the accelerometer reads
+    ``mj_forward``'s instantaneous ``qacc``, which on this arm is ~100x more
+    sensitive to a small state offset than gravity is to the pose (servo
+    kp/M ~ 9000 s^-2, plus the parallelogram tendon, ``solref`` 0.004, pulling on
+    the near-massless ``act`` joint). Measured 2026-12-15 on real session
+    ``20261215-184753``:
 
-    - En la pose verdadera (J2 14.76, J3 -0.08 grados) el valor singular
-      blanqueado mas chico de H, la direccion "J2 y J3 juntas mas las
-      activaciones", es 9.7 contra 62 715 el mayor: un sigma de acelerometro
-      vale ~6 grados de pose.
-    - Arrancado EN la verdad y alimentado con h(verdad) + 0.05 m/s^2 (1 sigma)
-      en `link1_acc` y, el EKF camina a J2 -3.7, J3 -3.2 grados en ~1 s y se
-      queda. Con Q o Huber distintos, casi igual.
-    - En ese estado `mj_forward` da qacc = -11 / +16 rad/s^2, pero dejado
-      correr el modelo se asienta moviendose 0.04 grados: la aceleracion
-      fantasma nunca se vuelve un movimiento que vean los giroscopos.
+    - At the true pose the smallest whitened singular value of H (J2 and J3
+      together plus the activations) is 9.7 against 62 715: one accelerometer
+      sigma is worth ~6 degrees of pose.
+    - Started AT the truth and fed h(truth) + 1 sigma on the y row of ``link1_acc``, the EKF
+      walks to J2 -3.7, J3 -3.2 degrees in ~1 s and stays there; the phantom
+      acceleration never becomes a motion the gyros could see.
 
-    Con esta `h` el mismo 1 sigma mueve 0.07 grados, y la sesion rehecha pasa
-    de 3.13 / 3.38 a 2.14 / 1.14 grados RMS en J2 / J3. Lo que se pierde: la
-    aceleracion tangencial REAL durante un movimiento queda sin modelar, y
-    sube el NIS mientras el brazo se mueve.
+    With this ``h`` the same 1 sigma moves 0.07 degrees, and the replayed session
+    goes from 3.13 / 3.38 to 2.14 / 1.14 degrees RMS on J2 / J3. The cost: real
+    tangential acceleration during motion is unmodelled, so NIS rises while the
+    arm moves.
 
-    H por diferencias finitas CENTRADAS de esta misma `h`. `mjd_transitionFD`
-    no sirve: deriva la `h` con el `qacc` entero. Cuesta 2*nx + 1 evaluaciones,
-    ~280 us contra ~80 us de `observe_with_jacobian` en este modelo.
+    H is by CENTRED finite differences of this same ``h`` (``mjd_transitionFD``
+    would differentiate the full-``qacc`` ``h``): 2*nx + 1 evaluations, ~280 us
+    against ~80 us for ``observe_with_jacobian`` on this model.
     """
     xa = np.asarray(x, dtype=np.float64)
     n = state_dim(model)
@@ -170,9 +172,9 @@ def observe_gravedad_with_jacobian(
         xp[j] += eps
         xm = xa.copy()
         xm[j] -= eps
-        H[:, j] = (_h_gravedad(xp, u, model, data) - _h_gravedad(xm, u, model, data)) / (2 * eps)
-    # La nominal AL FINAL: deja el MjData en x, como `observe_with_jacobian`.
-    z = _h_gravedad(xa, u, model, data)
+        H[:, j] = (_h_gravity(xp, u, model, data) - _h_gravity(xm, u, model, data)) / (2 * eps)
+    # Nominal LAST: leaves MjData at x, like `observe_with_jacobian`.
+    z = _h_gravity(xa, u, model, data)
     return z, H
 
 
@@ -184,17 +186,17 @@ def linearize(
     eps: float = 1e-6,
     centered: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """A, B, C, D en el punto de operacion (x_op, u_op)."""
+    """A, B, C, D at the operating point (x_op, u_op)."""
     _load(model, data, x_op, u_op)
     mj.mj_forward(model, data)
     n, nu, ns = state_dim(model), model.nu, model.nsensordata
-    
     A = np.zeros((n, n))
     B = np.zeros((n, nu))
     C = np.zeros((ns, n))
     D = np.zeros((ns, nu))
     mj.mjd_transitionFD(model, data, eps, centered, A, B, C, D)
     return A, B, C, D
+
 
 def make_Q(
     model: mj.MjModel,
@@ -203,9 +205,9 @@ def make_Q(
     sig_cm: float = 0.0,
     dt: float | None = None,
 ) -> np.ndarray:
-    """Q matrix for discrete white noise acceleration (DWNA).
+    """Q for discrete white noise acceleration (DWNA), from per-step sigmas.
 
-    `dt` defaults to `model.opt.timestep`. DWNA is NOT schedule invariant, so
+    ``dt`` defaults to ``model.opt.timestep``. DWNA is NOT schedule invariant, so
     the result is only valid at the step it was built for.
     """
     dt_s = float(model.opt.timestep) if dt is None else float(dt)
@@ -215,15 +217,14 @@ def make_Q(
         G[j, j] = dt_s ** 2 / 2
         G[nv + j, j] = dt_s
 
-
     Q = G @ (sig_alpha ** 2 * np.eye(nv)) @ G.T
     for j in range(na):
         Q[2 * nv + j, 2 * nv + j] = sig_act ** 2
-        
+
     for j in range(na):
         e = np.zeros(nx)
         e[j] = 1.0              # q_j
         e[2 * nv + j] = 1.0     # a_j, same sign -> force kp*(a-q) invariant
         Q = Q + sig_cm ** 2 * np.outer(e, e)
-        
+
     return np.asarray(Q + np.eye(nx) * 1e-18, dtype=np.float64)

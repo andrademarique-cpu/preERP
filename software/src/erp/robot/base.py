@@ -61,9 +61,8 @@ class CoupledLimit:
 
     On this arm the parallelogram couples the elbow to the shoulder: J3's
     reachable range depends on J2. Measured by hand-moving the released arm
-    along each mechanical stop (``notebooks/Palletizer.ipynb``, recorded in
-    ``docs/j2j3_envelope_handoff.md``), the upper stop is flat near 58-63 deg
-    up to J2 ~ 41 deg and then falls to ~14 deg at J2 = 91 deg. A fixed box
+    along each mechanical stop (``notebooks/Palletizer.ipynb``), the upper stop
+    is flat near 58-63 deg up to J2 ~ 41 deg and then falls to ~14 deg at J2 = 91 deg. A fixed box
     (J3 <= 60) therefore lets a command push J3 into the stop for J2 >~ 45 deg.
 
     The envelope is a lookup table in **API degrees**: the limited joint must
@@ -159,8 +158,8 @@ class CoupledLimit:
 
         The file is ``data/processed/j2j3_envelope.csv``: ``#`` header lines
         naming the recordings per side (``# max: a.csv, b.csv``), a column
-        line, then rows. The **margin-applied** columns ``j3_min_seguro`` and
-        ``j3_max_seguro`` are used, never the raw stops.
+        line, then rows. The **margin-applied** columns ``j3_min_safe`` and
+        ``j3_max_safe`` are used, never the raw stops.
         """
         p = Path(path)
         recordings: dict[str, tuple[str, ...]] = {}
@@ -178,7 +177,7 @@ class CoupledLimit:
                     columns = [c.strip() for c in body.split(",")]
         if columns is None:
             raise ValueError(f"{p}: no column-name line (expected '# j2,j3_min,...')")
-        need = ("j2", "j3_min_seguro", "j3_max_seguro")
+        need = ("j2", "j3_min_safe", "j3_max_safe")
         missing = [c for c in need if c not in columns]
         if missing:
             raise ValueError(f"{p}: missing columns {missing}")
@@ -188,8 +187,8 @@ class CoupledLimit:
         col = {c: i for i, c in enumerate(columns)}
         return cls(
             driver_deg=data[:, col["j2"]],
-            lo_deg=data[:, col["j3_min_seguro"]],
-            hi_deg=data[:, col["j3_max_seguro"]],
+            lo_deg=data[:, col["j3_min_safe"]],
+            hi_deg=data[:, col["j3_max_safe"]],
             driver_api_id=driver_api_id,
             limited_api_id=limited_api_id,
             recordings=recordings,

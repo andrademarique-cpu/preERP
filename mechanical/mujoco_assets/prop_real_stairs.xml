@@ -1,0 +1,34 @@
+<!-- Prop: the TWO real bench staircases, loaded through
+     MyPalletizer260_stairs.xml / MyPalletizer260_fsr_stairs.xml. The rules shared
+     by all props are in prop_box.xml.
+
+     Measured, not designed:
+     - Footprint 3 x 3 cm per step; heights from a ruler.
+     - Centre (x, y) of each step: written by scripts/calibrate_stairs.py from the
+       newest data/raw/stair_poses_mean_*.csv (the dome rested on each step top,
+       tip (x, y) from the model's kinematics). z and block heights stay ruler
+       values.
+     - Blocks are aligned with the world x/y axes; their real orientation was not
+       measured (it barely changes contact for a 3 cm block and a 3.6 cm tool).
+     - Staircase A is on the J1-positive side (x < 0), B on the J1-negative side. -->
+<mujoco model="prop_real_stairs">
+  <worldbody>
+    <body name="real_stairs">
+      <!-- calibrate_stairs.py: (x, y) of A1, A2, A3, B1, B2, B3 measured 2026-12-15 from stair_poses_mean_20261215_153853.csv; z and height from a ruler -->
+      <!-- Staircase A (J1 positive, x < 0) -->
+      <geom name="stair_A1" type="box" pos="-0.1093 0.1016 0.0145" size="0.015 0.015 0.0145"
+            mass="0" contype="1" conaffinity="2" rgba="0.30 0.55 0.85 1"/>
+      <geom name="stair_A2" type="box" pos="-0.1107 0.1746 0.0295" size="0.015 0.015 0.0295"
+            mass="0" contype="1" conaffinity="2" rgba="0.25 0.48 0.78 1"/>
+      <geom name="stair_A3" type="box" pos="-0.1098 0.2264 0.042" size="0.015 0.015 0.042"
+            mass="0" contype="1" conaffinity="2" rgba="0.20 0.40 0.70 1"/>
+      <!-- Staircase B (J1 negative, x > 0) -->
+      <geom name="stair_B1" type="box" pos="0.1200 0.1014 0.0117" size="0.015 0.015 0.0117"
+            mass="0" contype="1" conaffinity="2" rgba="0.85 0.55 0.30 1"/>
+      <geom name="stair_B2" type="box" pos="0.1497 0.1714 0.027" size="0.015 0.015 0.027"
+            mass="0" contype="1" conaffinity="2" rgba="0.78 0.48 0.25 1"/>
+      <geom name="stair_B3" type="box" pos="0.1188 0.2251 0.042" size="0.015 0.015 0.042"
+            mass="0" contype="1" conaffinity="2" rgba="0.70 0.40 0.20 1"/>
+    </body>
+  </worldbody>
+</mujoco>

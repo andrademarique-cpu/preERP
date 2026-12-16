@@ -45,13 +45,13 @@ The chain
 What it does not model
 ----------------------
 * **Hysteresis.** One branch, fitted on loading. Unloading error is reported by
-  ``scripts/ajustar_fsr.py``, not fitted.
+  ``scripts/fit_fsr.py``, not fitted.
 * **Rate.** The model reads p and nothing else: no velocity, no time. The bench's
   load cells lag (~0.13 s, see ``docs/fsr_model.md``) and their loading samples
   flatten near the top because of it; that is in the fitted curve.
 * **Wear.** The force at h2 drifts from 2.98 N (first 10 cycles) to 2.60 N (last
   10). The constants are means over all of them.
-* **The arm.** ``fsr_tip`` with the ``herramienta`` contact sinks at most ~0.44
+* **The arm.** ``fsr_tip`` with the ``tool`` contact sinks at most ~0.44
   mm at 24-32 N, which is short of h1 alone, so on the arm as configured this
   model reads 0 always.
 """
@@ -243,10 +243,10 @@ def fit_fsr_model(
     )
 
 
-#: Fitted 2026-12-09 by ``python scripts/ajustar_fsr.py`` on the loading branch
-#: (fase 1) of the ODD cycles of
-#: ``electronics/FSR/ensayo-fsr-20261109-1931_celda1kg.csv``, with
-#: delta = z - h1 per cycle from ``h1-h2-celda1kg.csv``. ``contact_origin_m``,
+#: Fitted 2026-12-09 by ``python scripts/fit_fsr.py`` on the loading branch
+#: (phase 1) of the ODD cycles of
+#: ``electronics/FSR/fsr-bench-20261109-1931_cell1kg.csv``, with
+#: delta = z - h1 per cycle from ``h1-h2-cell1kg.csv``. ``contact_origin_m``,
 #: ``dead_zone_m`` and ``jump_force_n`` are chosen, not fitted: the 50-cycle
 #: means of h1, h2 - h1 and the force at h2. Scored on the EVEN cycles replayed
 #: through ``Silicone_fsr.xml``: loading rms 49.8 mV, onset at h2 + 0.012 +-

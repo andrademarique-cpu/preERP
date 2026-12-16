@@ -1,0 +1,9 @@
+<!-- The arm WITH the FSR adapter plus the two real bench staircases. PLANT model.
+     Including the whole MyPalletizer260_fsr.xml works because the blocks go in
+     <worldbody>, not inside an arm body. The dome tip lands at the same (x, y) as
+     the old effector site, 36.5 mm lower (the parallelogram keeps `act`
+     vertical), so stair poses measured without the adapter must be re-measured. -->
+<mujoco model="palletizer_fsr_stairs">
+  <include file="MyPalletizer260_fsr.xml"/>
+  <include file="../prop_real_stairs.xml"/>
+</mujoco>

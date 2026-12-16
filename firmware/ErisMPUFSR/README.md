@@ -75,7 +75,7 @@ R_FSR = 10000 * (3300 - v_mv) / v_mv      # ohms
 The divider is ratiometric (FSR fed from the ADC's own 3.3 V reference), so
 this is exact with the nominal 3300 even if the rail is off. It is the same
 quantity, divider and unit as `V_mV` in preERP's
-`electronics/FSR/ensayo-fsr-*_celda1kg.csv`, so that bench calibration applies.
+`electronics/FSR/fsr-bench-*_cell1kg.csv`, so that bench calibration applies.
 
 ## Quick start (no host script needed)
 

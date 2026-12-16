@@ -1,34 +1,20 @@
 """Locating the repo and the files inside it.
 
-One root-finder for the whole project. Before ADR-0002 phase P1 there were
-four: ``get_project_root`` here, plus a ``find_repo_root`` written separately
-in ``mypalletizer260EKF.ipynb`` and ``viewer.ipynb`` and a third spelling as
-``resolve_model_path`` in ``finger_imu_practice.ipynb``. They disagreed about
-what a root even is -- the notebook versions searched for a *directory named*
-``preERP`` first, which stops working the moment the folder is renamed or
-cloned under another name, and only fell back to the marker file.
+The root is the nearest ancestor holding ``pyproject.toml``. The search starts
+from this module rather than from ``Path.cwd()``, so the answer does not depend
+on where a notebook or script was started.
 
-The rule here is the marker file and nothing else: the root is the nearest
-ancestor holding ``pyproject.toml``. The search starts from this module rather
-than from ``Path.cwd()``, so the answer does not depend on whether a notebook
-was started from the repo root or from ``notebooks/``.
-
-**Limitation, stated because it is load-bearing:** this works for an editable
-install (``pip install -e .``, which is what every documented path in this repo
-uses) and for running from a checkout. Installed non-editably into
-``site-packages`` there is no ``pyproject.toml`` above the package and
-:func:`repo_root` raises. That is deliberate -- returning a wrong root silently
-would send every asset lookup somewhere plausible and empty.
+**Limitation:** this needs an editable install (``pip install -e .``) or a
+checkout. Installed non-editably there is no ``pyproject.toml`` above the
+package and :func:`repo_root` raises, rather than silently returning a wrong
+root that would send every asset lookup somewhere plausible and empty.
 """
 
 from pathlib import Path
 
-__all__ = ["get_project_root", "repo_root", "resolve_model_path", "resolve_repo_path"]
+__all__ = ["repo_root", "resolve_repo_path"]
 
-# Resolved once, at import: the directory holding this module. Used as the
-# default starting point for the upward search. A `Path(...)` call in the
-# signature's default would be evaluated at import anyway, but ruff flags it
-# (B008) because the pattern is a trap for mutable defaults.
+# Default starting point for the upward search, resolved once at import.
 _THIS_FILE = Path(__file__).resolve()
 
 
@@ -71,19 +57,3 @@ def resolve_repo_path(*parts: str | Path, must_exist: bool = True) -> Path:
         raise FileNotFoundError(f"Not found in the repo: {path}")
     return path
 
-
-def resolve_model_path(filename: str | Path, subfolder: str = "assets") -> Path:
-    """Absolute path to a MuJoCo XML under ``notebooks/<subfolder>/``.
-
-    The finger-notebook convenience, kept because
-    ``notebooks/finger_imu_toolkit.ipynb`` resolves ``finger_2link.xml``
-    through it. It only ever reaches ``notebooks/``, so it cannot find the
-    palletizer XML under ``mechanical/`` -- for anything outside the finger
-    assets use :func:`resolve_repo_path`.
-    """
-    return resolve_repo_path("notebooks", subfolder, filename)
-
-
-# Pre-P1 name, kept so nothing that imported it breaks. `repo_root` is the
-# spelling the rest of the package uses.
-get_project_root = repo_root

@@ -262,8 +262,7 @@ def test_equal_latencies_produce_no_reordering_at_all() -> None:
 
     Equal latencies shift every timestamp by the same amount, so arrival order
     IS sample order and nothing is ever out of order. A reordering test built on
-    equal latencies passes without testing anything -- the deleted finger viewer
-    learned this the hard way.
+    equal latencies passes without testing anything.
     """
     arrivals = two_streams(0.06, 0.06)
     stamps = [m.timestamp for m in arrivals]
@@ -480,7 +479,7 @@ def test_the_measurements_r_reaches_the_filter() -> None:
 def test_a_measurement_r_of_the_wrong_shape_is_refused() -> None:
     rows = np.asarray([0, 1], dtype=np.intp)
     runner = FilterRunner(make_filter(nz=2), t0=0.0)
-    with pytest.raises(ValueError, match="R tiene que ser"):
+    with pytest.raises(ValueError, match="R must be"):
         runner.ingest(meas(0.05, [0.1, 0.1], rows, [[0.25]]))
 
 

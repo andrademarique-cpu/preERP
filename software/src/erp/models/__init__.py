@@ -1,9 +1,7 @@
-# software/src/erp/models/__init__.py
-"""Contratos de modelo y la dinamica lineal. Sin hardware, y sin mujoco.
+"""Model contracts and linear dynamics. Numpy only: no hardware, no mujoco.
 
-Este paquete se importa con numpy y nada mas. La implementacion de
-`DiscreteDynamics` sobre MuJoCo vive en `erp.sim.dynamics`, del lado que si
-puede importarlo: es lo que permite testear el EKF sin mujoco cargado.
+The MuJoCo implementation of ``DiscreteDynamics`` lives in ``erp.sim.dynamics``;
+keeping it out of here is what lets the EKF be tested without mujoco loaded.
 """
 
 from erp.models.base import ContactGeometry, DiscreteDynamics

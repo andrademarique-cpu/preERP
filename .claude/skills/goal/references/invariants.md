@@ -8,7 +8,7 @@ narrowly enough to miss the realistic violation.
 
 - [1. Hardware enters through `Sensor`](#1-hardware-enters-through-sensor)
 - [2. The golden run does not move](#2-the-golden-run-does-not-move)
-- [3. MuJoCo stays behind three modules](#3-mujoco-stays-behind-three-modules)
+- [3. MuJoCo stays behind four modules](#3-mujoco-stays-behind-four-modules)
 - [4. One construction point for drivers](#4-one-construction-point-for-drivers-adr-0002--48)
 - [5. No wall clock below `runtime/`](#5-no-wall-clock-below-runtime)
 - [6. Time discipline](#6-time-discipline)
@@ -66,13 +66,11 @@ device), `ReplaySensor` (log), `SimSensor` (recorded MuJoCo output), or a new
 over the committed IMU log. `python scripts/make_golden_run.py --check` re-runs
 the pipeline and diffs it at `rtol=1e-12`.
 
-Every phase so far has left it green — the trajectory generator, the blind-model
-build, the rest state, the whole EKF, the filter loop, the rest-window
-calibration and the config loader have all moved under it without shifting one
-digit. That is the only reason any of it can be believed.
+Every refactor so far has left it green without shifting one digit. That is the
+only reason any of it can be believed.
 
 ```bash
-conda run -n EKF python scripts/make_golden_run.py --check
+python scripts/make_golden_run.py --check
 git status --short data/processed/ data/raw/     # both must be empty
 ```
 
@@ -90,28 +88,29 @@ If that reproduces the fixture, the code is innocent and the log changed.
 Do **not** loosen `--rtol`, and do **not** regenerate the fixture to make a test
 pass. Regenerating is a deliberate act: it must be committed together with the
 log it was generated from, in one commit that says so, and it invalidates every
-figure quoted from the fixture in CLAUDE.md and the ADRs.
+figure quoted from the fixture in CLAUDE.md and ADR-0002.
 
 Two known soft spots, worth stating rather than discovering: `rtol=1e-12` has
 only ever been checked on Windows, and CI runs ubuntu on 3.10 and 3.11. A
 cross-platform failure is plausible, and the honest fix is loosening to ~1e-9,
 not regenerating per platform.
 
-## 3. MuJoCo stays behind three modules
+## 3. MuJoCo stays behind four modules
 
 MuJoCo is *the model*, not hardware — deterministic, installs everywhere, needs
-no device — which is why it is the deliberate exception to rule 1. Exactly three
+no device — which is why it is the deliberate exception to rule 1. Exactly four
 modules touch the mujoco API:
 
 ```
 software/src/erp/sim/mujoco.py       f/F/h/H, the paired forms, make_Q
-software/src/erp/sim/plant.py        load_model, blind_variant, sensor_layout
+software/src/erp/sim/plant.py        load_model, blind_variant, sensor_layout, contact distances
 software/src/erp/sensors/mujoco.py   rows_of, make_R
+software/src/erp/viz/ghost.py        draw_ghost -- rendering only, nothing reaches a filter
 ```
 
 ```bash
-grep -rlE "^\s*(import mujoco|from mujoco)" software/src/erp
-# must list exactly those three
+grep -rlE "^\s*(import mujoco|from mujoco)" software/src/erp --include="*.py"
+# must list exactly those four
 ```
 
 `erp.sim.mujoco` is the only module allowed to call `mj.*` for the dynamics, and
@@ -124,9 +123,7 @@ add it there and wrap it in a class elsewhere.
 the EKF-versus-closed-form-Kalman test possible with mujoco absent from
 `sys.modules` entirely.
 
-Do not cite ADR-0001 § D5 ("MuJoCo stays behind `SimulatedSensor`") as current
-policy — it was overruled by the rewrite and ADR-0001 was not updated. And do
-not use this exception to justify another one.
+Do not use this exception to justify another one.
 
 ## 4. One construction point for drivers (ADR-0002 § 4.8)
 
@@ -237,9 +234,8 @@ where the other is meant.
   while parsing a line costs 3–10 µs. That is why one serial line becomes
   exactly one `Measurement`.
 - **A PSD is not a per-step sigma.** `make_Q` builds a DWNA `Q` from per-step
-  sigmas at a fixed 2 ms tick; it is not schedule-invariant. The `psd_*` values
-  in ADR-0001 appendix A are continuous-time PSDs. Converting is a
-  re-derivation, not a unit change.
+  sigmas at a fixed 2 ms tick; it is not schedule-invariant. Converting a
+  continuous-time PSD into it is a re-derivation, not a unit change.
 - **The EKF is blind to the control by construction, permanently.** `self.u_blind`
   is a zeros vector allocated once; neither `predict` nor `update` takes a `u`.
   The guarantee is that there is nowhere to put a control. A test asserts it by
@@ -267,13 +263,8 @@ where the other is meant.
 
 ## 9. Language, typing, docstrings
 
-**English:** `core/`, `io/`, `sensors/`, `robot/`, `fusion/`, `calibration/`,
-`trajectory.py`, all tests, `docs/adr/`.
-**Spanish:** `sim/`, `estimators/`, `models/`, the notebooks, `docs/theory/`.
-
-Roughly hardware-and-plumbing versus physics-and-filtering. New modules on the
-command path follow `sensors/` into English. Match the file you are editing; if
-you add a package, record which side it is on in CLAUDE.md's directory map.
+**Everything is English** — code, identifiers, comments, docs, notebooks, file
+names and the session-log format (since 2026-12-15).
 
 Type hints on all public signatures — mypy runs `strict`. Docstrings state units
 and reference frames for any physical quantity ("linear acceleration, m/s²,

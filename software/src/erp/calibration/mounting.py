@@ -21,7 +21,7 @@ pose. Measured on the MyPalletizer260 (session ``20261215-184753``, 2026-12-15):
   residuals to ≤ 0.15 m/s². Applied unchanged to two earlier sessions of the
   same day with J3 ±35°, neither in the fit, they took the joint error from
   3.4-4.6° RMS to 0.6-1.05° (with the gravity-only accelerometer of
-  :func:`erp.sim.mujoco.observe_gravedad_with_jacobian`).
+  :func:`erp.sim.mujoco.observe_gravity_with_jacobian`).
 
 The fit
 -------
