@@ -47,14 +47,46 @@ ones). Sessions before 2026-12-14 have no log and cannot be analysed.
    ``no_fsr`` and ``with_fsr`` must be bit-identical. If they still differ, the
    comparison is inventing a difference and the numbers below are void.
 
-Writes ``<dir>/analysis/``: ``report.txt``, ``metrics.json`` and, with matplotlib,
-three PNGs. Not linted by CI: run ``ruff`` by hand.
+5. THE BENCHMARK PER CYCLE (the 2026-12-15 handoff "EKF benchmark: RMSE, NEES
+   and NIS"), on the session's configuration only. A cycle is one pass of a
+   ``--trajectory`` (``ticks.csv``'s ``traj_pass``/``traj_state``): from its start
+   to the next pass's start, the last one to the end of the log (the arm lags the
+   plan ~0.4 s, so the pause at home is kept). A hand-driven session is one cycle,
+   number 0. Per cycle, on the filter's IMU-update grid:
+
+     RMSE, bias (mean of ref - est) and max per joint, wrapped to +-180 degrees,
+     with the RMSE ``P`` predicts beside it; NEES over link1/link2 (J2, J3) with
+     ``P_qq + R_ref`` (``--ref-std-deg``) and the share of steps inside the
+     single-run 95 % chi-square bounds; J1 (the base, vertical axis: gravity says
+     nothing about it) as its own NEES; NIS against ``m`` and its 95 % share; and
+     the lag-1 autocorrelation of the whitened innovation (0 if white).
+
+   Over the COMPLETE cycles of a session (and, with several sessions, of each
+   trajectory) the NEES is averaged across cycles at each time since the cycle's
+   start and checked against the R-run bounds. Each cycle is also written as
+   ``analysis/runs/cycle_NN.npz`` in the handoff's format: ``t`` (s from the
+   cycle's start), ``q_ref``, ``q_est`` (N, 3) rad, ``P`` (N, nx, nx) joints
+   first, after the update, ``nu`` (N, m) and ``S`` (N, m, m) before it; plus
+   ``t_abs``, ``nis``, ``cycle``, ``complete``, ``ref_offset_s``,
+   ``ref_std_deg``, ``ref_t``/``ref_q`` (the raw readings) and ``joint_names``.
+   ``P`` and ``S`` are not in the log: the bit-for-bit replay rebuilds them, so
+   this works on any session that passes the gate. ``S`` is the one ``_correct``
+   formed (Huber-inflated ``R`` included); the replay checks it gives the NIS.
+   ``q_ref`` is the reading at ``t + offset`` (the best offset above).
+
+   Not done here: the handoff's random initial estimate per run (a session
+   initialises once, at rest), the inclinometer check of the reference (pass
+   its spread as ``--ref-std-deg``), the baselines, and a settling cut.
+
+Writes ``<dir>/analysis/``: ``report.txt``, ``metrics.json``, ``runs/`` and, with
+matplotlib, three PNGs. Not linted by CI: run ``ruff`` by hand.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +108,7 @@ from erp.analysis import (
     onset_latencies,
     penetration_summary,
 )
+from erp.core.linalg import make_spd
 from erp.core.types import Measurement
 from erp.estimators import EKFFSR
 from erp.fusion import FilterRunner
@@ -87,6 +120,66 @@ NEAR_M = 5e-3            # "near contact": d_ref below this
 NIS_WINDOW_S = 0.5       # NIS "near" a contact onset
 ONSET_WINDOW_S = 1.0     # FSR and reference onsets that are paired
 MAX_OFFSET_S = 0.5
+NEES_JOINTS = (1, 2)     # link1, link2 (J2, J3); J1 (vertical axis) is reported apart
+CONF = 0.95              # the chi-square bounds' coverage
+POOL_DT_S = 0.02         # grid the cycles' NEES is averaged on, s since cycle start
+
+
+def chi2_cdf(x: float, k: float) -> float:
+    """CDF of chi-square with ``k`` dof: the regularised gamma P(k/2, x/2).
+
+    Series below ``a + 1``, Lentz continued fraction above (Numerical Recipes
+    6.2). Here because SciPy is not a declared dependency.
+    """
+    a, h = 0.5 * k, 0.5 * x
+    if h <= 0.0:
+        return 0.0
+    front = math.exp(-h + a * math.log(h) - math.lgamma(a))
+    if h < a + 1.0:
+        term = total = 1.0 / a
+        ap = a
+        for _ in range(10000):
+            ap += 1.0
+            term *= h / ap
+            total += term
+            if abs(term) < abs(total) * 1e-16:
+                break
+        return min(1.0, total * front)
+    tiny = 1e-300
+    b = h + 1.0 - a
+    c, d = 1.0 / tiny, 1.0 / b
+    frac = d
+    for i in range(1, 10000):
+        an = -i * (i - a)
+        b += 2.0
+        d = an * d + b
+        d = tiny if abs(d) < tiny else d
+        c = b + an / c
+        c = tiny if abs(c) < tiny else c
+        d = 1.0 / d
+        frac *= d * c
+        if abs(d * c - 1.0) < 1e-16:
+            break
+    return max(0.0, 1.0 - front * frac)
+
+
+def chi2_ppf(p: float, k: float) -> float:
+    """Inverse of ``chi2_cdf`` by bisection (monotone, so it cannot miss)."""
+    lo, hi = 0.0, max(1.0, 2.0 * k)
+    while chi2_cdf(hi, k) < p:
+        hi *= 2.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if chi2_cdf(mid, k) < p else (lo, mid)
+    return 0.5 * (lo + hi)
+
+
+def mean_bounds(dof: int, runs: int, conf: float = CONF) -> tuple[float, float]:
+    """Two-sided ``conf`` bounds of the MEAN of ``runs`` chi-square(``dof``) values:
+    chi2(runs * dof) / runs. One run, dof 2: 0.05 to 7.38; ten runs: 0.96 to 3.42."""
+    a = 0.5 * (1.0 - conf)
+    n = dof * runs
+    return chi2_ppf(a, n) / runs, chi2_ppf(1.0 - a, n) / runs
 
 
 @dataclass
@@ -119,6 +212,9 @@ class Replay:
     contacts: list[tuple[float, Any]] = field(default_factory=list)
     discarded: int = 0
     geo: Any = None
+    # With `capture`, one row per IMU update, aligned with `t_nis`: x and P
+    # AFTER it, innovation `nu` and `S` BEFORE it. None otherwise (memory).
+    upd: dict[str, Any] | None = None
 
 
 def session_acc(meta: dict[str, Any]) -> str:
@@ -126,8 +222,41 @@ def session_acc(meta: dict[str, Any]) -> str:
     return str((meta.get("constants") or {}).get("ACC_MODEL", "full"))
 
 
-def replay(meta: dict[str, Any], tables: dict[str, Any], c: Config) -> Replay:
-    """Run ``c``'s filter over the recorded measurements, tick by tick."""
+def session_rest_q(meta: dict[str, Any]) -> Any:
+    """The pose the session's filter started at rest in, model rad (``repr`` in
+    ``meta.json``, so the same bits); None = home, as before 2026-12-16."""
+    q = meta.get("rest_q_rad")
+    return None if q is None else np.array([float(v) for v in q], dtype=np.float64)
+
+
+def capture_updates(ekf: Any, n_imu: int) -> list[tuple[Any, ...]]:
+    """Record ``(nu, S, x, P, nis)`` of every IMU correction ``ekf`` applies.
+
+    Wraps THIS instance's ``_correct`` (the estimator is not touched): ``S`` is
+    formed with the same arithmetic ``_correct`` uses, before calling it, then x
+    and P are read after it. Contact corrections (``EKFFSR``, 1 channel) are
+    told apart by size and skipped. The call itself is unchanged, so the replay
+    stays bit for bit (the gate checks it).
+    """
+    out: list[tuple[Any, ...]] = []
+    original = ekf._correct
+
+    def correct(y: Any, H: Any, R_k: Any) -> float:
+        S = make_spd(H @ ekf.P @ H.T + R_k)
+        nis = original(y, H, R_k)
+        if y.size == n_imu:
+            out.append((y.copy(), S, ekf.x.copy(), ekf.P.copy(), nis))
+        return float(nis)
+
+    ekf._correct = correct
+    return out
+
+
+def replay(meta: dict[str, Any], tables: dict[str, Any], c: Config,
+           capture: bool = False) -> Replay:
+    """Run ``c``'s filter over the recorded measurements, tick by tick.
+
+    ``capture``: also keep x, P, nu and S of every IMU update (``Replay.upd``)."""
     cfg = load_config()
     f = dr.build_filter(cfg, prop=meta["prop"], fsr=c.fsr, imu_kind=meta["imu"],
                         threshold=c.threshold if c.threshold is not None
@@ -136,7 +265,8 @@ def replay(meta: dict[str, Any], tables: dict[str, Any], c: Config) -> Replay:
                         horizon_s=float(meta["horizon_s"]),
                         huber=((meta.get("constants") or {}).get("HUBER_K")
                                if c.huber == "session" else c.huber),
-                        accelerometer=(session_acc(meta) if c.acc == "session" else c.acc))
+                        accelerometer=(session_acc(meta) if c.acc == "session" else c.acc),
+                        q_rest=session_rest_q(meta))
     ticks, smp = tables["ticks"], tables["samples"]
     t0 = float(meta["t0"])
     if not np.isclose(f.horizon, meta["horizon_s"]):
@@ -145,6 +275,7 @@ def replay(meta: dict[str, Any], tables: dict[str, Any], c: Config) -> Replay:
     runner = FilterRunner(f.ekf, t0=t0, buffer_horizon=f.horizon,
                           clock=dr._FnClock(lambda: clock["t"]), record=False)
     applied = dr.wrap_update(f.ekf, lambda: runner.steps)
+    cap = capture_updates(f.ekf, len(meta["imu_rows"])) if capture else None
     n = int(f.sensor_rows.size)
     zcols = [f"z_{i}" for i in range(n)]
     if any(k not in smp for k in zcols):
@@ -180,9 +311,19 @@ def replay(meta: dict[str, Any], tables: dict[str, Any], c: Config) -> Replay:
             d_est[k] = f.geo.distance(f.ekf.x)[0]
         if isinstance(f.ekf, EKFFSR):
             contacts.extend((t0 + ct.step * f.dt, ct) for ct in f.ekf.take_contacts())
+    upd = None
+    if cap is not None:
+        # One IMU correction per applied update, in order, with the same NIS.
+        nis_cap = np.array([v[4] for v in cap])
+        if nis_cap.size != len(nis) or not np.array_equal(nis_cap, np.array(nis)):
+            raise SystemExit(f"{c.name}: captured {nis_cap.size} IMU corrections for"
+                             f" {len(nis)} updates, or a different NIS: S is not the"
+                             " filter's. The per-cycle benchmark would be wrong.")
+        upd = {"nu": np.array([v[0] for v in cap]), "S": np.array([v[1] for v in cap]),
+               "x": np.array([v[2] for v in cap]), "P": np.array([v[3] for v in cap])}
     return Replay(config=c, t_x=t_x, x=x, Pqq=Pqq, d_est=d_est, t_nis=np.array(t_nis),
                   nis=np.array(nis), contacts=contacts, discarded=runner.discarded,
-                  geo=f.geo)
+                  geo=f.geo, upd=upd)
 
 
 def gate(meta: dict[str, Any], tables: dict[str, Any], r: Replay) -> float:
@@ -439,6 +580,201 @@ def _slow(b: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+@dataclass
+class Cycle:
+    """One pass of the trajectory, absolute s on the tick clock."""
+
+    k: int              # 1.. for passes; 0 = a hand-driven session as a whole
+    t_start: float
+    t_end: float        # next pass's start, or the log's end
+    complete: bool      # the plan reached its end (not aborted, not cut)
+
+
+def cycles(tables: dict[str, Any]) -> list[Cycle]:
+    """The session's passes from ``ticks.csv`` (``traj_pass``, ``traj_state``)."""
+    tk = tables["ticks"]
+    t = tk["t"]
+    st = tk["traj_state"]
+    ps = tk["traj_pass"].astype(int)
+    if st.dtype.kind != "U" or not np.any(st == "pass"):
+        return [Cycle(0, float(t[0]), float(t[-1]), True)]
+    starts = []
+    for k in np.unique(ps[st == "pass"]):
+        i = int(np.flatnonzero((ps == k) & (st == "pass"))[0])
+        starts.append((int(k), float(t[i])))
+    out = []
+    for j, (k, ts) in enumerate(starts):
+        te = starts[j + 1][1] if j + 1 < len(starts) else float(t[-1])
+        done = bool(np.any((ps == k) & np.isin(st, ("pause", "tail", "done"))))
+        out.append(Cycle(k, ts, te, done))
+    return out
+
+
+def cycle_masks(tables: dict[str, Any], t_abs: Any) -> list[tuple[Cycle, Any]]:
+    """(cycle, boolean mask over ``t_abs``) per cycle: from its start to the next
+    one's (excluded), the last one to the log's end (included)."""
+    cyc = cycles(tables)
+    out = []
+    for i, c in enumerate(cyc):
+        last = i == len(cyc) - 1
+        out.append((c, (t_abs >= c.t_start) & ((t_abs <= c.t_end) if last
+                                                else (t_abs < c.t_end))))
+    return out
+
+
+def per_cycle(tables: dict[str, Any], r: Replay, ref: Reference, offset: float,
+              ref_var: float) -> tuple[list[dict[str, Any]], list[tuple[Any, Any]]]:
+    """``cycle_metrics`` for every cycle of a captured replay (no files written).
+
+    -> (metrics per cycle, (t since start, NEES) of each COMPLETE cycle). The
+    reading at ``t + offset`` describes the pose the estimate has at ``t``."""
+    u = r.upd
+    assert u is not None, "replay with capture=True"
+    q_ref_all = interpolate(r.t_nis + offset, ref.t, ref.q)
+    out, series = [], []
+    for c, s in cycle_masks(tables, r.t_nis):
+        q_ref = q_ref_all[s]
+        ok = np.all(np.isfinite(q_ref), axis=1)
+        m = cycle_metrics(wrap_angle(q_ref[ok] - u["x"][s, :3][ok]), u["P"][s][ok],
+                          u["nu"][s], u["S"][s], ref_var)
+        nees = m.pop("_nees", None)
+        if c.complete and nees is not None:
+            series.append((r.t_nis[s][ok] - c.t_start, nees))
+        out.append({"cycle": c.k, "complete": c.complete, "t_start_s": c.t_start,
+                    "duration_s": c.t_end - c.t_start, **m})
+    return out, series
+
+
+def wrap_angle(a: Any) -> Any:
+    """To (-pi, pi]."""
+    return np.asarray(-((-np.asarray(a) + np.pi) % (2.0 * np.pi) - np.pi), dtype=np.float64)
+
+
+def cycle_metrics(e: Any, P: Any, nu: Any, S: Any, ref_var: float) -> dict[str, Any]:
+    """The handoff's numbers for one cycle. ``e`` (n, 3) wrapped ref - est, rad,
+    rows with a reference only; ``P`` (n, nx, nx) at those rows; ``nu``/``S`` at
+    EVERY update of the cycle. Also -> ``nees`` series under key ``_nees``."""
+    m = nu.shape[1]
+    out: dict[str, Any] = {"n_ref": int(e.shape[0]), "n_updates": int(nu.shape[0])}
+    if e.shape[0]:
+        d = np.einsum("nii->ni", P[:, :3, :3])
+        out["rmse_deg"] = np.rad2deg(np.sqrt(np.mean(e**2, axis=0))).tolist()
+        out["bias_deg"] = np.rad2deg(np.mean(e, axis=0)).tolist()
+        out["max_deg"] = np.rad2deg(np.max(np.abs(e), axis=0)).tolist()
+        out["rmse_pred_deg"] = np.rad2deg(np.sqrt(np.mean(d, axis=0))).tolist()
+        ix = list(NEES_JOINTS)
+        Pq = P[:, ix][:, :, ix] + ref_var * np.eye(len(ix))
+        ej = e[:, ix]
+        nees = np.einsum("ni,ni->n", ej, np.linalg.solve(Pq, ej[..., None])[..., 0])
+        lo, hi = mean_bounds(len(ix), 1)
+        out["nees"] = {"joints": [dr.base.JOINT_NAMES[i] for i in ix], "mean": float(nees.mean()),
+                       "median": float(np.median(nees)), "ideal": len(ix),
+                       "bounds": [lo, hi],
+                       "in_bounds": float(np.mean((nees >= lo) & (nees <= hi)))}
+        out["nees_j1_mean"] = float(np.mean(e[:, 0] ** 2 / (d[:, 0] + ref_var)))
+        out["_nees"] = nees
+    if nu.shape[0]:
+        nis = np.einsum("ni,ni->n", nu, np.linalg.solve(S, nu[..., None])[..., 0])
+        lo, hi = mean_bounds(m, 1)
+        w = np.linalg.solve(np.linalg.cholesky(S), nu[..., None])[..., 0]
+        a, b = w[:-1], w[1:]
+        den = np.sqrt(np.sum(a**2, axis=0) * np.sum(b**2, axis=0))
+        lag1 = np.sum(a * b, axis=0) / np.where(den > 0, den, np.nan)
+        out["nis"] = {"mean": float(nis.mean()), "median": float(np.median(nis)),
+                      "ideal": m, "bounds": [lo, hi],
+                      "in_bounds": float(np.mean((nis >= lo) & (nis <= hi))),
+                      "lag1_autocorr_mean": float(np.nanmean(lag1)) if a.size else None}
+    return out
+
+
+def pooled_nees(series: list[tuple[Any, Any]]) -> dict[str, Any] | None:
+    """NEES averaged ACROSS cycles at each time since the cycle's start.
+
+    ``series``: (t, nees) per complete cycle. Each is put on a ``POOL_DT_S`` grid
+    up to the shortest cycle (linear interpolation; NEES is a smooth-ish series at
+    100 Hz against a 12.5 Hz reference), averaged, and checked against the bounds
+    of a mean of R chi-square values. Neighbouring steps are correlated, so the
+    share inside is a description, not a test with n independent samples.
+    """
+    series = [(t, v) for t, v in series if len(t) > 1]
+    if len(series) < 2:
+        return None
+    dof = len(NEES_JOINTS)
+    t_end = min(float(t[-1]) for t, _ in series)
+    grid = np.arange(0.0, t_end, POOL_DT_S)
+    avg = np.mean([np.interp(grid, t, v) for t, v in series], axis=0)
+    lo, hi = mean_bounds(dof, len(series))
+    return {"cycles": len(series), "mean": float(avg.mean()), "ideal": dof,
+            "bounds": [lo, hi], "in_bounds": float(np.mean((avg >= lo) & (avg <= hi))),
+            "grid_s": [0.0, t_end, POOL_DT_S]}
+
+
+def bench(folder: Path, meta: dict[str, Any], tables: dict[str, Any], r: Replay,
+          ref: Reference, offset: float, ref_std_deg: float
+          ) -> tuple[list[dict[str, Any]], list[tuple[Any, Any]]]:
+    """Per-cycle metrics and ``analysis/runs/cycle_NN.npz``.
+
+    -> (metrics per cycle, (t since start, NEES) of each COMPLETE cycle)."""
+    u = r.upd
+    assert u is not None, "replay with capture=True"
+    ref_var = float(np.deg2rad(ref_std_deg)) ** 2
+    dest = folder / "analysis" / "runs"
+    dest.mkdir(parents=True, exist_ok=True)
+    for old in dest.glob("cycle_*.npz"):
+        old.unlink()
+    t_abs = r.t_nis
+    # The reading at t + offset describes the pose the estimate has at t.
+    q_ref_all = interpolate(t_abs + offset, ref.t, ref.q)
+    for c, s in cycle_masks(tables, t_abs):
+        rs = (ref.t - offset >= c.t_start) & (ref.t - offset < c.t_end)
+        np.savez_compressed(
+            dest / f"cycle_{c.k:02d}.npz", t=t_abs[s] - c.t_start, q_ref=q_ref_all[s],
+            q_est=u["x"][s, :3], P=u["P"][s], nu=u["nu"][s], S=u["S"][s], t_abs=t_abs[s],
+            nis=r.nis[s], cycle=c.k, complete=c.complete, ref_offset_s=offset,
+            ref_std_deg=ref_std_deg, ref_t=ref.t[rs], ref_q=ref.q[rs],
+            joint_names=np.array(dr.base.JOINT_NAMES[:3]))
+    out, series = per_cycle(tables, r, ref, offset, ref_var)
+    t0 = float(meta["t0"])
+    for m in out:
+        m["t_start_s"] -= t0
+    return out, series
+
+
+def _cycle_rows(res: dict[str, Any]) -> list[str]:
+    b = res.get("bench")
+    if not b:
+        return []
+    L = ["", f"PER CYCLE (session's filter; reference std {b['ref_std_deg']:g} deg"
+             + (" -- NOT measured, R_ref = 0" if b["ref_std_deg"] == 0 else "")
+             + f"; offset {res['offset_s'] * 1e3:.0f} ms):",
+         "  NEES over link1+link2 (J2, J3) + R_ref, ideal 2; J1 (base) apart, ideal 1;"
+         f" NIS ideal {b['nis_ideal']}; [x%] = steps inside the single-step {CONF:.0%} bounds",
+         f"  {'cyc':>3} {'ok':>3} {'dur s':>6}  {'RMSE J1/J2/J3 deg':>19}  {'pred by P':>17}"
+         f"  {'bias J2/J3':>11}  {'NEES J23':>14}  {'J1':>6}  {'NIS':>14}  {'lag1':>5}"]
+    for c in b["cycles"]:
+        if "rmse_deg" not in c:
+            L.append(f"  {c['cycle']:3d} {'y' if c['complete'] else 'n':>3}"
+                     f" {c['duration_s']:6.1f}  no reference in this cycle")
+            continue
+        r_, p_, b_ = c["rmse_deg"], c["rmse_pred_deg"], c["bias_deg"]
+        ne, ni = c["nees"], c.get("nis", {})
+        L.append(f"  {c['cycle']:3d} {'y' if c['complete'] else 'n':>3} {c['duration_s']:6.1f}"
+                 f"  {r_[0]:5.2f} {r_[1]:5.2f} {r_[2]:5.2f}    {p_[0]:5.2f} {p_[1]:5.2f}"
+                 f" {p_[2]:5.2f}  {b_[1]:+5.2f} {b_[2]:+5.2f}"
+                 f"  {ne['mean']:7.2f} [{ne['in_bounds']:4.0%}]  {c['nees_j1_mean']:6.2f}"
+                 f"  {ni.get('mean', float('nan')):7.2f} [{ni.get('in_bounds', 0):4.0%}]"
+                 f"  {ni.get('lag1_autocorr_mean') or float('nan'):5.2f}")
+    p = b.get("pooled")
+    if p:
+        L.append(f"  NEES J23 averaged over {p['cycles']} complete cycles: mean {p['mean']:.2f}"
+                 f" (ideal {p['ideal']}), {p['in_bounds']:.0%} of steps inside"
+                 f" [{p['bounds'][0]:.2f}, {p['bounds'][1]:.2f}] (target ~{CONF:.0%})")
+    else:
+        L.append("  (fewer than 2 complete cycles: no average across cycles)")
+    L.append(f"  per-cycle npz: analysis/runs/cycle_NN.npz ({len(b['cycles'])} file(s))")
+    return L
+
+
 def _row(name: str, m: dict[str, Any]) -> str:
     je = m["joint_error_best"]
     pen = m.get("penetration", {})
@@ -467,6 +803,7 @@ def report(folder: Path, meta: dict[str, Any], res: dict[str, Any]) -> str:
         L.append(_row(name, m))
     if res.get("falsification"):
         L += ["", f"FALSIFICATION: {res['falsification']}"]
+    L += _cycle_rows(res)
     if res.get("fsr"):
         f = res["fsr"]
         c = f["confusion"]
@@ -601,14 +938,15 @@ def configurations(meta: dict[str, Any], vary: list[str]) -> list[Config]:
     return out
 
 
-def analyze(folder: Path, vary: list[str], with_figures: bool) -> dict[str, Any]:
+def analyze(folder: Path, vary: list[str], with_figures: bool,
+            ref_std_deg: float = 0.0) -> dict[str, Any]:
     meta, tables = load_session(folder)
     configs = configurations(meta, vary)
     reps: dict[str, Replay] = {}
     res: dict[str, Any] = {"session": folder.name, "configs": {}}
     for c in configs:
         print(f"  replaying {c.name} ...", flush=True)
-        reps[c.name] = replay(meta, tables, c)
+        reps[c.name] = replay(meta, tables, c, capture=c.name == "session")
         if c.name == "session":
             res["gate"] = gate(meta, tables, reps[c.name])
     # The session's run is with_fsr in the table if it had the FSR.
@@ -643,6 +981,10 @@ def analyze(folder: Path, vary: list[str], with_figures: bool) -> dict[str, Any]
                                     " with and without FSR "
                                     f"{'identical (!)' if same else 'differ'}")
     res["fsr"] = measure_fsr(meta, ref, maps[0.0], fsr)
+    per_cycle, series = bench(folder, meta, tables, first, ref, offset, ref_std_deg)
+    first.upd = None        # P per update is large; the npz files have it
+    res["bench"] = {"ref_std_deg": ref_std_deg, "nis_ideal": len(meta["imu_rows"]),
+                    "cycles": per_cycle, "pooled": pooled_nees(series)}
     res["health"] = health(meta, tables, ref)
     dest = folder / "analysis"
     dest.mkdir(exist_ok=True)
@@ -654,6 +996,7 @@ def analyze(folder: Path, vary: list[str], with_figures: bool) -> dict[str, Any]
         res["figures"] = [str(p) for p in figures(dest, meta, reps, ref, maps[0.0], fsr, offset)]
     print(text)
     res["trajectory"] = (meta["trajectory"] or {}).get("name", "teleop")
+    res["_nees_series"] = series        # not in metrics.json: for the joint table
     return res
 
 
@@ -685,7 +1028,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-figures", action="store_true")
     ap.add_argument("--export-trajectory", type=Path, default=None,
                     help="write ONE session's setpoints as a t,j1..j4 plan and exit")
+    ap.add_argument("--ref-std-deg", type=float, default=0.0,
+                    help="std of the get_angles reference, degrees, added to P_qq in the"
+                         " per-cycle NEES (default 0: not measured; the handoff measures it"
+                         " against an inclinometer)")
     args = ap.parse_args(argv)
+    if args.ref_std_deg < 0.0:
+        ap.error("--ref-std-deg must be >= 0")
     if args.export_trajectory is not None:
         if len(args.sessions) != 1:
             ap.error("--export-trajectory reads a single session")
@@ -694,14 +1043,27 @@ def main(argv: list[str] | None = None) -> int:
     results = []
     for s in args.sessions:
         print(f"\n== {s}")
-        results.append(analyze(s, args.vary, not args.no_figures))
+        results.append(analyze(s, args.vary, not args.no_figures, args.ref_std_deg))
     if len(results) > 1:
         print("\nJOINT TABLE (by trajectory):")
         for tr in sorted({r["trajectory"] for r in results}):
             print(f" {tr}")
-            for r in (r for r in results if r["trajectory"] == tr):
+            group = [r for r in results if r["trajectory"] == tr]
+            for r in group:
                 for name, m in r["configs"].items():
                     print(_row(f"{r['session']}/{name}", m))
+            # The handoff's repeats: every complete cycle of this plan, all sessions.
+            cyc = [c for r in group for c in r["bench"]["cycles"]
+                   if c["complete"] and "rmse_deg" in c]
+            if cyc and tr != "teleop":
+                rm = np.sqrt(np.mean([np.square(c["rmse_deg"]) for c in cyc], axis=0))
+                p = pooled_nees([s for r in group for s in r["_nees_series"]])
+                print(f"   {len(cyc)} complete cycles: RMSE J1/J2/J3"
+                      f" {rm[0]:.2f} / {rm[1]:.2f} / {rm[2]:.2f} deg, mean NEES J23"
+                      f" {np.mean([c['nees']['mean'] for c in cyc]):.2f}"
+                      + ("" if p is None else
+                         f", averaged across cycles {p['in_bounds']:.0%} inside"
+                         f" [{p['bounds'][0]:.2f}, {p['bounds'][1]:.2f}]"))
     return 0
 
 

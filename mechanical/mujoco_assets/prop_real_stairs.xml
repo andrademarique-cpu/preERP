@@ -18,7 +18,7 @@
       <!-- Staircase A (J1 positive, x < 0) -->
       <geom name="stair_A1" type="box" pos="-0.1093 0.1016 0.0145" size="0.015 0.015 0.0145"
             mass="0" contype="1" conaffinity="2" rgba="0.30 0.55 0.85 1"/>
-      <geom name="stair_A2" type="box" pos="-0.1107 0.1746 0.0295" size="0.015 0.015 0.0295"
+      <geom name="stair_A2" type="box" pos="-0.1107 0.1746 0.0285" size="0.015 0.015 0.0285"
             mass="0" contype="1" conaffinity="2" rgba="0.25 0.48 0.78 1"/>
       <geom name="stair_A3" type="box" pos="-0.1098 0.2264 0.042" size="0.015 0.015 0.042"
             mass="0" contype="1" conaffinity="2" rgba="0.20 0.40 0.70 1"/>

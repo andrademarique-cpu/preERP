@@ -269,6 +269,12 @@ class RealSessionLog:
                     "firmware": firmware_version(teleop) if teleop.real_arm else {},
                     "home_reading_deg": None if teleop.home_reading is None
                     else [float(v) for v in teleop.home_reading]},
+            # The filter's rest pose (`_start_at_read_pose`), model rad as repr so
+            # the replay starts from the same bits; None = home [0, 0, 0].
+            "rest_q_rad": None if getattr(teleop, "rest_q", None) is None
+            else [repr(float(v)) for v in teleop.rest_q],
+            "rest_api_deg": None if getattr(teleop, "rest_api_deg", None) is None
+            else [float(v) for v in teleop.rest_api_deg],
             "imu": teleop.imu_kind,
             "prop": teleop.prop,
             "fsr": teleop.fsr_row is not None,
@@ -297,6 +303,7 @@ class RealSessionLog:
             "trajectory": None if tr is None else {
                 "name": tr.name, "sha256": tr.sha256, "pace": tr.pace,
                 "repetitions": tr.repetitions, "plan_duration_s": tr.duration,
+                "contact_mm": getattr(tr, "contact_mm", 0.0),
             },
             "reader": None if teleop.reader is None else teleop.reader.summary(),
             "end": None,
@@ -412,6 +419,7 @@ class RealSessionLog:
             "nis_mean": float(nis.mean()) if nis.size else None,
             "traj_state": teleop.traj_state,
             "traj_pass": teleop.traj_pass,
+            "passes": list(getattr(teleop, "passes", [])),
             "traj_clips": teleop.traj_clips,
             "traj_holds": teleop.traj_holds,
         }

@@ -11,6 +11,8 @@
     python scripts/demo_teleop_real.py ... --trajectory sweep --prop fsr     # T0, no contact
     python scripts/demo_teleop_real.py ... --prop fsr_stairs \
         --trajectory data/processed/stair_plan.csv --repetitions 3          # bench T1, stairs
+    python scripts/demo_teleop_real.py ... --prop fsr_stairs \
+        --trajectory data/processed/stair_plan.csv --contact                # each step 5 mm lower
 
 THE SIBLING OF ``demo_teleop.py``, with the same structure (a session object, a
 60 Hz Qt tick and ONE window from ``demo_teleop.open_window``) and other sources
@@ -28,7 +30,10 @@ WITHOUT ``--plant-delay`` THE GHOST RUNS ~0.4 s BEHIND THE PLANT while moving,
 even with a perfect filter: the arm's transport lag (firmware command queue).
 
 THE FILTER IS THE NOTEBOOK'S, not ``demo_teleop.py``'s: ``P0`` is cell 18's
-(1/5/0.5 degrees) and the rest state is warmed up in the PLANT model. ``Q``, ``R``,
+(1/5/0.5 degrees) and the rest state is warmed up in the PLANT model, at the
+pose the arm READS after homing (median of ``REST_POSE_READS`` ``get_angles``),
+not at [0, 0, 0]: homing accepts 2 degrees per joint, and that offset would
+otherwise end up in the bias (``--init-zero`` restores the old start). ``Q``, ``R``,
 sigmas and wiring are ``make_golden_run.py``'s; wiring comes from
 ``config/estimation.yaml``. The bias is estimated as in cell 19 (``rest_bias``
 with ``expected_rest = h(x_rest)``), live, from ~1 s still after homing, and
@@ -104,6 +109,16 @@ CSV ``t,j1..j4`` in API degrees like ``stair_plan.csv``. Checked before asking
 slowed down if needed to stay within ``PACE_MARGIN`` of the slew cap, and passed
 through the SAME ramp and guards as the keys. X or home abort it; at the end
 (``TAIL_S`` later) the window closes itself.
+
+``--contact [MM]`` (5 by default, needs a CSV plan and ``--prop fsr_stairs``)
+pushes the plan MM below itself at every step, so the dome presses and the FSR
+fires. The stops are found in the plan (tip-height minima in the model, with a
+climb of ``CONTACT_BLEND_M`` on both sides), each is re-aimed by IK at the same
+tip (x, y) MM lower, and the joint offset fades in over the last
+``CONTACT_BLEND_M`` of descent and out over the climb. Travel stays as planned.
+The lowered plan goes through the same checks; the plan's minimum dome-solid
+distance then comes out about -MM, by design. ``plan_stairs.py --press`` does
+the same at plan time, with its collision check; this flag leaves the CSV as is.
 
 THE LOOP HAS NO TESTS: it needs a screen and hardware. What was verified without
 hardware is in ``docs/demo_teleop.md``. Scripts are not linted by CI: run ``ruff``.
@@ -184,6 +199,11 @@ HOME_POLL_S = 0.2
 HOME_TIMEOUT_S = 20.0
 IMU_WAIT_S = 15.0
 SETTLE_S = 0.5          # after homing, before the rest window
+# `get_angles` reads after settling whose median is the pose the filter starts
+# in. Homing accepts HOME_TOL_DEG (2) per joint: 20261216-005432 stopped at J2
+# -1.66, and starting the filter at [0, 0, 0] baked that into the rest bias (J2
+# bias -0.8 degrees in every cycle, J2/J3 NEES doubled).
+REST_POSE_READS = 5
 REST_WINDOW_S = 1.0     # ~100 samples at 100 Hz
 MIN_REST_SAMPLES = 10
 # Consecutive rest windows until one is still, capped at this many s. RETRY
@@ -219,6 +239,16 @@ FSR_THRESHOLD_MV = 50.0
 SIG_FSR_MV = 5.0
 # Fixed axis of the contact window with the real FSR, mV.
 FSR_RANGE_MV = (-100.0, 2500.0)
+# `--contact`: how far below the plan's tip each stop is pushed, mm (default),
+# and the most allowed: `mirror_arm.MAX_PRESS_MM`, how far the dome may squash
+# (measured up to 6.5). With press 0 the real dome ends ~2 mm ABOVE the real top
+# (`plan_stairs.py`), so 5 mm squashes it ~3 mm.
+CONTACT_MM = 5.0
+CONTACT_MAX_MM = 8.0
+# The offset fades in over the last this-many metres of tip descent onto a stop
+# (and out over the climb); a stop is a tip-height minimum the plan climbs at
+# least this far out of on both sides. 30 mm: the planner travels at 12 cm.
+CONTACT_BLEND_M = 0.03
 
 # -- bench trajectories (`--trajectory`) ----------------------------------------
 # The plan is slowed so its fastest joint stays at this fraction of the slew cap.
@@ -358,6 +388,37 @@ class FilterSetup:
     threshold: float    # ON threshold, in the FSR row's units
     unit: str           # "N" (virtual FSR) or "mV" (real FSR)
     horizon: float      # s, buffer_horizon rounded to whole steps
+    accelerometer: str  # the filter's `h` ("full" / "gravity"), for `rest_state`
+
+
+def rest_state(model: Any, data: Any, model_b: Any, data_b: Any, dyn: Any,
+               imu_rows: Any, accelerometer: str, q_rest: Any) -> tuple[Any, Any]:
+    """(x_rest, h_rest): the filter's initial state at rest at ``q_rest`` (3,)
+    model rad, and its OWN prediction of the IMU rows there.
+
+    ``x_rest`` is the PLANT model's servoed equilibrium at HOME (``warmup_to_rest``,
+    run on ``data``, which it overwrites) with activations 0, SHIFTED by
+    ``q_rest``: joints and activations move by it, the parallelogram joint
+    ``act`` is re-closed (link1 + link2 + act = the same constant). Not warmed up
+    AT ``q_rest``: link1's home is its lower STOP in the plant (ctrlrange starts
+    at 0), so a J2 read below home (-1.66 degrees in 20261216-005432) would
+    settle back on the stop and be lost. The filter's model has no stops
+    (``FILTER_LIMITS``), so it holds the shifted state. ``q_rest`` all zero gives
+    exactly the old start, bit for bit. ``h_rest`` is what the rest bias is
+    measured against, with the filter's ``h`` ("full" = exactly ``h_dyn``).
+    """
+    q = np.asarray(q_rest, dtype=np.float64).reshape(3)
+    x_rest = np.r_[warmup_to_rest(model, data, np.zeros(3)), np.zeros(3)]
+    if np.any(q != 0.0):
+        nv = int(model_b.nv)
+        c = float(x_rest[1] + x_rest[2] + x_rest[3])
+        x_rest[:3] += q
+        x_rest[3] = c - x_rest[1] - x_rest[2]
+        x_rest[2 * nv:] += q
+    h_rest = (h_dyn(x_rest, np.zeros(model_b.nu), model_b, data_b)
+              if accelerometer == "full"
+              else dyn.observe(x_rest, np.zeros(model_b.nu))[0])[imu_rows]
+    return x_rest, h_rest
 
 
 def load_map(plant_xml: Path, shift_m: float = 0.0) -> tuple[Any, Any]:
@@ -396,6 +457,7 @@ def build_filter(
     horizon_s: float | None = None,
     huber: float | None = HUBER_K,
     accelerometer: str = ACC_MODEL,
+    q_rest: Any = None,
 ) -> FilterSetup:
     """Models, rows, ``R``, rest state and the EKF (or ``EKFFSR``) of a session.
 
@@ -417,6 +479,11 @@ def build_filter(
 
     ``huber`` and ``accelerometer``: the replay passes the session's own; sessions
     before 2026-12-14 have no Huber, before 2026-12-15 were "full".
+
+    ``q_rest`` (3,) model rad: the pose the filter starts at rest in. None =
+    home [0, 0, 0]. The live loop builds at home and moves the start to the READ
+    pose after homing (``TeleopReal._start_at_read_pose``); the replay passes the
+    session's recorded ``rest_q_rad`` here (absent before 2026-12-16 = home).
     """
     if prop not in PROPS:
         raise ValueError(f"prop must be one of {PROPS}, not {prop!r}")
@@ -464,17 +531,14 @@ def build_filter(
         sig = base.SIG_FSR_N if imu_kind == "sim" else SIG_FSR_MV
         sensor_R[n, n] = sig**2
 
-    # Rest at [0, 0, 0], warmed up in the PLANT model (cell 18). Also leaves
-    # `data` at that equilibrium: the plant starts there.
-    q0 = np.zeros(3)
-    x_rest = np.r_[warmup_to_rest(model, data, q0), q0]
+    # Rest at `q_rest` (home by default), from the PLANT's home equilibrium (cell
+    # 18). Leaves `data` at that equilibrium: the plant models the command, and
+    # the command starts at home whatever pose the arm actually rests in.
     Q = make_Q(model_b, SIG_ALPHA, SIG_ACT_BLIND, SIG_CM)
     dyn = MujocoDynamics(model_b, data_b, accelerometer=accelerometer)
-    # Expected rest with the filter's OWN h: the bias is measured against what
-    # the filter will predict. With "full" it is exactly `h_dyn`.
-    h_rest = (h_dyn(x_rest, np.zeros(model_b.nu), model_b, data_b)
-              if accelerometer == "full"
-              else dyn.observe(x_rest, np.zeros(model_b.nu))[0])[imu_rows]
+    q_r = np.zeros(3) if q_rest is None else np.asarray(q_rest, dtype=np.float64)
+    x_rest, h_rest = rest_state(model, data, model_b, data_b, dyn, imu_rows,
+                                accelerometer, q_r)
     # The solids MAP. `threshold_n` is in THE ROW'S UNITS: `EKFFSR` only
     # compares `z[row] > threshold_n`, and with the real FSR that is mV.
     geo: MujocoContactGeometry | None = None
@@ -503,6 +567,7 @@ def build_filter(
         fsr_row=fsr_row, fsr_row_plant=fsr_row_plant,
         sensor_rows=sensor_rows, sensor_R=sensor_R, x_rest=x_rest, h_rest=h_rest,
         geo=geo, ekf=ekf, pen_on=pen, threshold=threshold, unit=unit, horizon=horizon,
+        accelerometer=accelerometer,
     )
 
 
@@ -556,6 +621,7 @@ class Trajectory:
     pace: float
     repetitions: int
     sha256: str | None
+    contact_mm: float = 0.0     # `--contact`: each stop this far below the CSV's
 
     @property
     def duration(self) -> float:
@@ -566,11 +632,90 @@ class Trajectory:
         return np.array([np.interp(t_plan, self.t, self.q[:, k]) for k in range(3)])
 
 
+def lower_stops(t: Any, q: Any, prop: str, depth_m: float) -> tuple[Any, list[str]]:
+    """The plan ``q`` (N, 3 model rad) with the tip ``depth_m`` lower at every stop.
+
+    A stop is a sample where the tip (the ``effector`` site of ``prop``'s model,
+    kinematics only, ``act`` from the ``home`` tendon sum as ``plan_stairs.py``
+    does) is lowest, with the plan climbing at least ``CONTACT_BLEND_M`` out of it
+    on both sides before going any lower. Each stop is re-aimed by Gauss-Newton IK
+    at the same (x, y), ``depth_m`` lower; the joint offset ``dq`` enters with
+    weight ``smoothstep(1 - (z - z_stop) / CONTACT_BLEND_M)`` while the tip is
+    within ``CONTACT_BLEND_M`` above the stop (1 at the stop, 0 at the edge with
+    zero slope), so travel is untouched and the setpoint has no jump. Returns the
+    new ``q`` and one report line per stop. Refuses a plan with no stop.
+    """
+    model, data = load_model(resolve_repo_path(*base.PROP_MODELS[prop].parts))
+    key = model.key("home").qpos
+    c = float(key[1] + key[2] + key[3])
+
+    def tip(qj: Any) -> Any:
+        data.qpos[:4] = qpos_from_joints(qj, c)[0]
+        mj.mj_kinematics(model, data)
+        return np.asarray(data.site("effector").xpos, dtype=np.float64).copy()
+
+    q = np.asarray(q, dtype=np.float64)
+    z = np.array([tip(qi)[2] for qi in q])
+    n = len(z)
+    stops: list[int] = []
+    for k in range(1, n - 1):
+        # Left: climb CONTACT_BLEND_M without going lower; right: the same,
+        # strictly (one stop per flat dwell, its last sample).
+        j = k - 1
+        while j >= 0 and z[j] >= z[k] and z[j] < z[k] + CONTACT_BLEND_M:
+            j -= 1
+        if j < 0 or z[j] < z[k]:
+            continue
+        j = k + 1
+        while j < n and z[j] > z[k] and z[j] < z[k] + CONTACT_BLEND_M:
+            j += 1
+        if j < n and z[j] > z[k]:
+            stops.append(k)
+    if not stops:
+        raise SystemExit("--contact: the plan has no stop to press (no tip-height minimum"
+                         f" with a {CONTACT_BLEND_M * 1e3:.0f} mm climb on both sides)")
+
+    out = q.copy()
+    lines = []
+    for k in stops:
+        goal = tip(q[k]) - np.array([0.0, 0.0, depth_m])
+        x = q[k].copy()
+        for _ in range(50):
+            f = tip(x) - goal
+            if np.max(np.abs(f)) < 1e-6:
+                break
+            jac = np.zeros((3, 3))
+            for i in range(3):
+                dx = x.copy()
+                dx[i] += 1e-6
+                jac[:, i] = (tip(dx) - tip(x)) / 1e-6
+            x -= np.clip(np.linalg.solve(jac, f), -0.05, 0.05)
+        else:
+            raise SystemExit(f"--contact: no pose {depth_m * 1e3:g} mm below the stop at"
+                             f" t = {t[k]:.2f} s")
+        dq = x - q[k]
+        lo = k
+        while lo > 0 and z[lo - 1] < z[k] + CONTACT_BLEND_M:
+            lo -= 1
+        hi = k
+        while hi < n - 1 and z[hi + 1] < z[k] + CONTACT_BLEND_M:
+            hi += 1
+        s = 1.0 - (z[lo:hi + 1] - z[k]) / CONTACT_BLEND_M
+        out[lo:hi + 1] += (s * s * (3.0 - 2.0 * s))[:, None] * dq
+        lines.append(f"  stop at t = {t[k]:6.2f} s, tip z {z[k] * 1e3:6.1f} -> "
+                     f"{goal[2] * 1e3:6.1f} mm: dq = "
+                     f"{np.round(np.rad2deg(dq), 2).tolist()} degrees")
+    return out, lines
+
+
 def load_trajectory(arg: str, jmap: JointMap, slew_rad_s: float,
-                    repetitions: int) -> Trajectory:
+                    repetitions: int, contact_mm: float = 0.0,
+                    prop: str = "none") -> Trajectory:
     """``sweep`` (T0, no contact) or a CSV ``t,j1,j2,j3,j4`` in API degrees.
 
-    The format of ``data/processed/stair_plan.csv``. Checked BEFORE asking 'yes':
+    The format of ``data/processed/stair_plan.csv``. ``contact_mm`` > 0 lowers
+    each stop by that much (``lower_stops``, on ``prop``'s model) BEFORE the
+    checks. Checked BEFORE asking 'yes':
     the first point at home (HOME_TOL_DEG), each point through ``check_setpoint``
     (API boxes and J3(J2) envelope), and with repetitions that the plan ends
     where it starts. Sets the pace so the fastest joint runs at ``PACE_MARGIN``
@@ -599,6 +744,14 @@ def load_trajectory(arg: str, jmap: JointMap, slew_rad_s: float,
         name, sha = str(path), hashlib.sha256(raw).hexdigest()
     if len(t) < 2 or np.any(np.diff(t) <= 0.0):
         raise SystemExit(f"{name}: times must increase strictly")
+    if contact_mm > 0.0:
+        if sha is None:
+            raise SystemExit("--contact needs a CSV plan: the sweep is the no-contact control")
+        q, lines = lower_stops(t, q, prop, contact_mm / 1000.0)
+        print(f"--contact: {len(lines)} stop(s) of {path.name} lowered {contact_mm:g} mm")
+        print("\n".join(lines))
+        # Its own name, so a pressed run never groups with the plain plan.
+        name = f"{name} contact {contact_mm:g} mm"
     api = jmap.to_api_deg(q)[:, :3]
     home = jmap.to_api_deg(np.zeros(3))[0, :3]
     if np.max(np.abs(api[0] - home)) > HOME_TOL_DEG:
@@ -615,7 +768,7 @@ def load_trajectory(arg: str, jmap: JointMap, slew_rad_s: float,
     v_peak = float(np.max(np.abs(np.diff(q, axis=0)) / np.diff(t)[:, None]))
     pace = min(1.0, PACE_MARGIN * slew_rad_s / v_peak) if v_peak > 0 else 1.0
     return Trajectory(name=name, t=t, q=q, pace=pace, repetitions=int(repetitions),
-                      sha256=sha)
+                      sha256=sha, contact_mm=float(contact_mm))
 
 
 def check_trajectory(traj: Trajectory, prop: str) -> float:
@@ -726,10 +879,13 @@ class TeleopReal:
         trajectory: Trajectory | None = None,
         clock: Callable[[], float] = time.perf_counter,
         sleep: Callable[[float], None] = time.sleep,
+        start_at_read_pose: bool = True,
     ) -> None:
         """``prop``, ``fsr``, ``imu``, ``fsr_threshold_mv``: as in ``build_filter``.
         ``trajectory``: a bench plan; with it the joint keys move nothing and
-        X / home abort it (see ``_follow_trajectory``)."""
+        X / home abort it (see ``_follow_trajectory``). ``start_at_read_pose``:
+        the filter starts at the pose read after homing, not at [0, 0, 0]
+        (``--init-zero`` turns it off)."""
         if real_arm and slew_rad_s > SLEW_MAX_REAL:
             raise SystemExit(f"--slew {slew_rad_s} > {SLEW_MAX_REAL} rad/s with the real arm")
         self.arm = arm
@@ -858,12 +1014,22 @@ class TeleopReal:
         self.t_send_end = -float("inf")     # self.clock base; see send_if_due
         self.reader: Any = None             # an `ArmReader`, if the arm is read
         self.home_reading: Any = None       # last homing reading, API degrees
+        # The pose the filter starts at rest in (`_start_at_read_pose`): model rad
+        # and the median API reading it came from. None = home [0, 0, 0].
+        self.start_at_read_pose = bool(start_at_read_pose)
+        self.rest_q: Any = None
+        self.rest_api_deg: Any = None
 
         # Bench trajectory. States: wait -> pass -> (pause -> pass)* -> tail ->
         # done; `aborted` if X, home or a fault cut it.
         self.traj = trajectory
         self.traj_state = "none" if trajectory is None else "wait"
         self.traj_pass = 0
+        # One entry per pass (cycle): {"pass", "t_start", "t_plan_end", "outcome"},
+        # absolute s on the tick clock; outcome running / complete / aborted.
+        # `analyze_real_session.py` cuts the session into runs with `ticks.csv`'s
+        # `traj_pass`/`traj_state` (older sessions lack this); this is the summary.
+        self.passes: list[dict[str, Any]] = []
         self._t_state = float("nan")
         self.traj_clips = 0      # ticks where the plan fell outside and was clipped
         self.traj_holds = 0      # ticks where the ramp could not keep up with the plan
@@ -904,6 +1070,8 @@ class TeleopReal:
                 raise SystemExit(f"the IMU sent nothing in {IMU_WAIT_S:.0f} s{hint}")
         self._home_arm()
         self._collect(SETTLE_S)           # homing samples are discarded
+        if self.start_at_read_pose:
+            self._start_at_read_pose()     # BEFORE the bias: it is measured against h_rest
 
         n_imu = self.imu_rows.size
         t_limit = float(self.clock()) + REST_TIMEOUT_S
@@ -951,6 +1119,45 @@ class TeleopReal:
         self._next_send = self.t0
         self._t_last_sent = self.t0
         self._t_state = self.t0
+
+    def _start_at_read_pose(self) -> None:
+        """Move the filter's initial state to the pose the arm READS at rest.
+
+        Homing accepts ``HOME_TOL_DEG`` per joint, and the servos stop short of
+        home by up to that much. Starting at [0, 0, 0] then charges the offset to
+        the rest bias, which ``rest_bias`` measures against ``h_rest``: a constant
+        joint bias for the whole session (J2 -0.8 degrees in 20261216-005432). So
+        the median of ``REST_POSE_READS`` ``get_angles`` after settling becomes the
+        rest pose: ``x_rest``, ``h_rest`` and ``ekf.x`` are rebuilt there
+        (``rest_state``, the home equilibrium shifted by the reading, computed on a
+        scratch ``MjData``: the plant, a model of the COMMAND, stays at home, and
+        so do ``ctrl``, ``target`` and ``c_tendon``).
+        ``P`` is untouched. The pose goes to ``meta.json`` (``rest_q_rad``, as
+        ``repr``) so the replay starts from the same bits.
+        """
+        reads: list[Any] = []
+        for _ in range(3 * REST_POSE_READS):
+            with self.arm_lock:
+                a = self.arm.read()
+            if a is not None:
+                reads.append(np.asarray(a, dtype=np.float64))
+            if len(reads) >= REST_POSE_READS:
+                break
+            self._sleep(0.05)
+        if not reads:
+            raise SystemExit("no get_angles reading at rest: cannot start the filter at the"
+                             " arm's pose (--init-zero starts it at [0, 0, 0])")
+        api = np.median(np.array(reads), axis=0)
+        q = np.asarray(self.jmap.to_model_rad(api[None, :])[0, :3], dtype=np.float64)
+        f = self.filter
+        x_rest, h_rest = rest_state(self.model, mj.MjData(self.model), self.model_b,
+                                    self.data_b, self.ekf.dyn, self.imu_rows,
+                                    f.accelerometer, q)
+        self.ekf.x = x_rest.copy()
+        self.x_rest, self.h_rest = x_rest, h_rest
+        self.rest_q, self.rest_api_deg = q, api
+        print(f"filter starts at the read pose {np.round(api[:3], 2).tolist()} degrees"
+              f" ({len(reads)} reads), not [0, 0, 0]")
 
     def _rest_tilt(self, Z: Any) -> dict[str, float]:
         """Angle between the gravity read at rest and the model's, per link, degrees.
@@ -1144,6 +1351,8 @@ class TeleopReal:
         if self.traj_active:
             print(f"\ntrajectory ABORTED in pass {self.traj_pass} ({self.traj_state})")
             self.traj_state = "aborted"
+            if self.passes and self.passes[-1]["outcome"] == "running":
+                self.passes[-1]["outcome"] = "aborted"
 
     def _follow_trajectory(self, now: float) -> None:
         """The target comes from the plan; joint keys do not count.
@@ -1157,10 +1366,14 @@ class TeleopReal:
         assert tr is not None
         if self.traj_state == "wait" and now - self._t_state >= START_WAIT_S:
             self.traj_state, self._t_state, self.traj_pass = "pass", now, 1
+            self.passes.append({"pass": 1, "t_start": now, "t_plan_end": None,
+                                "outcome": "running"})
             print(f"trajectory: pass 1 of {tr.repetitions}")
         elif self.traj_state == "pause" and now - self._t_state >= PASS_PAUSE_S:
             self.traj_state, self._t_state = "pass", now
             self.traj_pass += 1
+            self.passes.append({"pass": self.traj_pass, "t_start": now, "t_plan_end": None,
+                                "outcome": "running"})
             print(f"trajectory: pass {self.traj_pass} of {tr.repetitions}")
         elif self.traj_state == "tail" and now - self._t_state >= TAIL_S:
             self.traj_state = "done"
@@ -1176,6 +1389,7 @@ class TeleopReal:
         if t_plan >= tr.duration:
             last = self.traj_pass >= tr.repetitions
             self.traj_state, self._t_state = ("tail" if last else "pause"), now
+            self.passes[-1].update(t_plan_end=now, outcome="complete")
 
     def fault(self, why: str) -> None:
         """Stop sending setpoints for the rest of this session."""
@@ -1423,6 +1637,8 @@ class TeleopReal:
             f"  sends {len(self.sent)}",
             f"fault: {self.faulted}",
             f"prop: {self.prop}  fsr: {'yes' if self.fsr_row is not None else 'no'}",
+            "filter rest pose: " + ("home [0, 0, 0]" if self.rest_api_deg is None else
+                                    f"read {np.round(self.rest_api_deg[:3], 2).tolist()} deg"),
         ]
         if self.fsr_row is not None:
             lines.append(f"fsr rest level {self.fsr_rest:.2f} {self.fsr_unit}"
@@ -1434,6 +1650,11 @@ class TeleopReal:
                          f"  pass {self.traj_pass}/{self.traj.repetitions}"
                          f"  state {self.traj_state}  clipped {self.traj_clips}"
                          f"  slew-limited {self.traj_holds}")
+            for p in self.passes:
+                end = p["t_plan_end"]
+                lines.append(f"  pass {p['pass']}: {p['outcome']}, start"
+                             f" {p['t_start'] - self.t0:.2f} s, plan end "
+                             + ("-" if end is None else f"{end - self.t0:.2f} s"))
         if self.nis:
             lines.append(f"NIS median {np.median(self.nis):.2f}  mean {np.mean(self.nis):.2f}"
                          f"  (n = {len(self.nis)}, target {self.imu_rows.size})")
@@ -1480,8 +1701,22 @@ def run(teleop: TeleopReal, with_plots: bool, with_panel: bool, log: Any = None)
 
     cols = teleop.plot_cols
     state: dict[str, Any] = {"frame": 0}
-    err0 = base._check_ghost_starts_on_the_arm(teleop)
-    print(f"ghost on the plant at start: {err0:.1e} m apart")
+    # The check compares plant and ghost body by body, to catch a wiring error.
+    # It needs both at the SAME pose, but the filter now starts at the READ pose
+    # (`_start_at_read_pose`) and the plant at home: so check with the ghost at
+    # the home start (`filter.x_rest`), put the estimate back, and report the
+    # read-pose offset apart. `ekf.x` is restored as the same object.
+    x_live = teleop.ekf.x
+    try:
+        teleop.ekf.x = teleop.filter.x_rest.copy()
+        err0 = base._check_ghost_starts_on_the_arm(teleop)
+    finally:
+        teleop.ekf.x = x_live
+    print(f"ghost on the plant at the home start: {err0:.1e} m apart")
+    if teleop.rest_api_deg is not None:
+        print(f"the estimate starts at the read pose instead, joints"
+              f" {np.round(np.rad2deg(teleop.ekf.x[:3] - teleop.filter.x_rest[:3]), 2).tolist()}"
+              " degrees from home")
     print(base.HELP)
     if teleop.real_arm:
         print("  REAL ARM: joint keys move ONLY while held; release, switching window\n"
@@ -1608,6 +1843,7 @@ def constants() -> dict[str, Any]:
         "P0_DIAG": [float(v) for v in P0_DIAG], "REST_GYRO_MAX": REST_GYRO_MAX,
         "STREAM_RATE_HZ": STREAM_RATE_HZ, "STREAM_SPEED": STREAM_SPEED,
         "HOMING_SPEED": HOMING_SPEED, "SETTLE_S": SETTLE_S, "REST_WINDOW_S": REST_WINDOW_S,
+        "REST_POSE_READS": REST_POSE_READS,
         "REST_TIMEOUT_S": REST_TIMEOUT_S,
         "SLEW_RAD_S": SLEW_RAD_S, "SIM_IMU_LATENCY_S": SIM_IMU_LATENCY_S,
         "PEN_ON_M": base.PEN_ON_M, "FSR_THRESHOLD_N": base.FSR_THRESHOLD_N,
@@ -1654,6 +1890,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="bench plan: 'sweep' (T0, no contact) or a CSV t,j1..j4 in API"
                          " degrees, e.g. data/processed/stair_plan.csv. Joint keys do not"
                          " move; X or home abort it")
+    ap.add_argument("--contact", type=float, nargs="?", const=CONTACT_MM, default=0.0,
+                    metavar="MM",
+                    help=f"with a CSV --trajectory and --prop fsr_stairs: push every"
+                         f" stop of the plan MM lower (default {CONTACT_MM:g}, at most"
+                         f" {CONTACT_MAX_MM:g}) so the dome presses and the FSR fires")
+    ap.add_argument("--init-zero", action="store_true",
+                    help="start the filter at home [0, 0, 0] as before 2026-12-16, not at"
+                         " the pose read after homing (A/B comparisons)")
     ap.add_argument("--repetitions", type=int, default=1,
                     help="passes of the plan, back to home between passes (default 1)")
     ap.add_argument("--read-hz", type=float, default=READ_HZ,
@@ -1665,6 +1909,15 @@ def main(argv: list[str] | None = None) -> int:
                          " request stalls the loop ~0.2 s (teleop_log_real.py)")
     args = ap.parse_args(argv)
 
+    if args.contact:
+        if not 0.0 < args.contact <= CONTACT_MAX_MM:
+            ap.error(f"--contact between 0 and {CONTACT_MAX_MM:g} mm")
+        if args.trajectory is None or args.trajectory == "sweep":
+            ap.error("--contact needs a CSV --trajectory, e.g. data/processed/stair_plan.csv")
+        # The stops are on the stairs: a map without them would read the press
+        # as contact with nothing.
+        if args.prop != "fsr_stairs":
+            ap.error("--contact needs --prop fsr_stairs")
     with_fsr = args.prop in base.FSR_PROPS
     if args.no_fsr and not with_fsr:
         ap.error(f"--no-fsr only makes sense with --prop {' / '.join(base.FSR_PROPS)}")
@@ -1685,7 +1938,8 @@ def main(argv: list[str] | None = None) -> int:
     traj = None
     if args.trajectory is not None:
         # Before asking 'yes': a plan that fails must not open the port.
-        traj = load_trajectory(args.trajectory, jmap, args.slew, args.repetitions)
+        traj = load_trajectory(args.trajectory, jmap, args.slew, args.repetitions,
+                               contact_mm=args.contact, prop=args.prop)
         d_min = check_trajectory(traj, args.prop)
         print(f"trajectory {traj.name}: {len(traj.t)} points, {traj.duration:.1f} s of"
               f" plan, pace {traj.pace:.3f} ({traj.duration / traj.pace:.1f} s per pass),"
@@ -1714,6 +1968,7 @@ def main(argv: list[str] | None = None) -> int:
             plant_delay_s=cfg.imu.arm_lag_s if args.plant_delay else 0.0,
             slew_rad_s=args.slew, prop=args.prop, fsr=with_fsr and not args.no_fsr,
             fsr_threshold_mv=args.fsr_threshold_mv, trajectory=traj,
+            start_at_read_pose=not args.init_zero,
         )
         log = None
         try:

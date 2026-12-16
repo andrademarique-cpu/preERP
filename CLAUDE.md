@@ -33,11 +33,12 @@ mujoco test there.
 
 ```bash
 # Setup, from the REPO ROOT (the only pyproject.toml is there; note the ".")
-git lfs install
-pip install -e ".[dev]"                 # + [viz] matplotlib, [live] pyqtgraph/PyQt5, [app] hardware
+git lfs install && git lfs pull        # meshes, the golden log and the fixture are LFS objects
 conda env create -f environment.yml     # interpreter + pip install -e .[dev,viz]
+pip install -e ".[dev]"                 # + [viz] matplotlib, [live] pyqtgraph/PyQt5, [app] hardware
 
-# The checks CI runs, in order. Last run: machine A, 2026-12-15, branch chore/cleanup-english.
+# The checks CI runs, in order. Last run: machine A, 2026-12-16, branch chore/cleanup-english
+# (with uncommitted script changes in the tree; ruff check scripts also clean).
 ruff check software/src software/tests  # clean
 mypy software/src                       # strict; clean, 53 files
 grep -rEl "^\s*(from|import)\s+erp\.(sensors)" software/src/erp/estimators software/src/erp/models
@@ -46,6 +47,11 @@ pytest -q                               # 454 passed, 1 skipped, ~5 s
 
 pytest -q -m "not mujoco"               # the fast loop: 371 passed, 1 skipped, 83 deselected, ~3 s
 python scripts/make_golden_run.py --check   # must print: OK: reproduces golden_ekf_run.npz at rtol=1e-12
+
+# One file / one test / by name
+pytest -q software/tests/test_ekf_fsr.py
+pytest -q software/tests/test_ekf_fsr.py::<test_name>
+pytest -q -k "huber and not mujoco"
 ```
 
 `scripts/` is **not** linted or type-checked by CI; run `ruff check scripts` by
